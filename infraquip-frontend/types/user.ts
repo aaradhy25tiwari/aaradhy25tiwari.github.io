@@ -12,6 +12,9 @@ export interface User {
   full_name: string;
   avatar_url?: string;
   role: UserRole;
+  company_id?: string | null;
+  is_company_primary?: boolean;
+  company_approved?: boolean;
   is_verified: boolean;
   is_banned: boolean;
   dark_mode_preference: DarkModePreference;

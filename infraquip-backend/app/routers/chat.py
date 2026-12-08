@@ -137,6 +137,10 @@ async def chat_websocket(websocket: WebSocket, enquiry_id: str):
                 await websocket.send_json({"error": "Invalid message length (1-2000 chars)"})
                 continue
 
+            from app.routers.enquiries import sanitize_contact_info
+
+            msg_text = sanitize_contact_info(msg_text)
+
             # Persist message to DB
             async with get_db() as db:
                 msg = EnquiryMessage(

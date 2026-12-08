@@ -8,6 +8,8 @@ import { Loader2, Send, ArrowLeft, Calendar, MapPin, Building2, Clock, CheckCirc
 import apiClient from "@/lib/api/client";
 import { formatDate, formatRelativeTime, cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
+import type { CounterOfferItem, ListedRatesSummary } from "@/types/enquiry";
+import { NegotiationSheet } from "@/components/dashboard/NegotiationSheet";
 
 interface EnquiryDetail {
   id: string;
@@ -26,6 +28,8 @@ interface EnquiryDetail {
   machine_title?: string;
   customer_name?: string;
   machine_id?: string;
+  listed_rates?: ListedRatesSummary | null;
+  negotiation_offers?: CounterOfferItem[];
   messages: {
     id: string;
     sender_id: string;
@@ -153,6 +157,15 @@ export function EnquiryDetailPage({ enquiryId }: { enquiryId: string }) {
           </div>
         )}
       </div>
+
+      <NegotiationSheet
+        enquiryId={enquiry.id}
+        requirementType={enquiry.requirement_type}
+        listedRates={enquiry.listed_rates}
+        offers={enquiry.negotiation_offers}
+        currentUserRole={user?.role === "vendor" ? "vendor" : "customer"}
+        invalidateKeys={[["enquiry", enquiryId]]}
+      />
 
       <div className="rounded-2xl border border-border bg-card p-6">
         <h2 className="text-lg font-semibold">Messages</h2>

@@ -9,6 +9,7 @@ import { formatDate, cn } from "@/lib/utils";
 import type { Enquiry } from "@/types/enquiry";
 import { useAuth } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
+import { NegotiationSheet } from "@/components/dashboard/NegotiationSheet";
 
 export function EnquiryThreadClient({ enquiryId }: { enquiryId: string }) {
   const router = useRouter();
@@ -79,6 +80,15 @@ export function EnquiryThreadClient({ enquiryId }: { enquiryId: string }) {
         
         {/* Main Thread Area */}
         <div className="space-y-6">
+          <NegotiationSheet
+            enquiryId={enquiry.id}
+            requirementType={enquiry.requirement_type}
+            listedRates={enquiry.listed_rates}
+            offers={enquiry.negotiation_offers}
+            currentUserRole="vendor"
+            invalidateKeys={[["vendor-enquiry", enquiryId], ["vendor-stats"]]}
+          />
+
           {/* Messages */}
           <div className="rounded-2xl border border-border bg-card overflow-hidden flex flex-col min-h-[400px]">
             <div className="flex-1 p-6 space-y-6 overflow-y-auto">

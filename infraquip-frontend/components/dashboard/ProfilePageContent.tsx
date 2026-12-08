@@ -7,6 +7,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Loader2, Save, User, MapPin, Mail, Phone, Calendar, Briefcase, Building2, CheckCircle2, ShieldCheck, FileText, Pencil, X } from "lucide-react";
 import apiClient from "@/lib/api/client";
+import { validateGstin, validatePan, normalizeTaxId } from "@/lib/validation/gstin";
 
 const profileSchema = z.object({
   full_name: z.string().min(1, "Name is required"),
@@ -14,10 +15,28 @@ const profileSchema = z.object({
   company_name: z.string().optional(),
 });
 
+const optionalGstinSchema = z.string().optional().superRefine((val, ctx) => {
+  const cleaned = normalizeTaxId(val);
+  if (!cleaned) return;
+  const res = validateGstin(cleaned);
+  if (!res.valid) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || "Invalid GSTIN format." });
+  }
+});
+
+const optionalPanSchema = z.string().optional().superRefine((val, ctx) => {
+  const cleaned = normalizeTaxId(val);
+  if (!cleaned) return;
+  const res = validatePan(cleaned);
+  if (!res.valid) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || "Invalid PAN format." });
+  }
+});
+
 const brokerSchema = z.object({
   company_name: z.string().optional(),
-  gstin: z.string().optional(),
-  pan: z.string().optional(),
+  gstin: optionalGstinSchema,
+  pan: optionalPanSchema,
   city: z.string().optional(),
   state: z.string().optional(),
   description: z.string().optional(),
@@ -25,8 +44,8 @@ const brokerSchema = z.object({
 
 const vendorSchema = z.object({
   company_name: z.string().optional(),
-  gstin: z.string().optional(),
-  pan: z.string().optional(),
+  gstin: optionalGstinSchema,
+  pan: optionalPanSchema,
   business_type: z.string().optional(),
   description: z.string().optional(),
   city: z.string().optional(),
@@ -430,12 +449,14 @@ export default function ProfilePageContent() {
 
                 <div className="space-y-2">
                   <label htmlFor="broker_gstin" className="text-sm font-medium">GSTIN</label>
-                  <input id="broker_gstin" {...brokerForm.register("gstin")} className="w-full rounded-xl border border-border bg-background px-4 py-2.5 text-sm focus:border-primary focus:ring-2 focus:ring-primary/20" />
+                  <input id="broker_gstin" maxLength={15} placeholder="27AAPFU0939F1ZV" {...brokerForm.register("gstin")} className="w-full rounded-xl border border-border bg-background px-4 py-2.5 text-sm font-mono uppercase focus:border-primary focus:ring-2 focus:ring-primary/20" />
+                  {brokerForm.formState.errors.gstin && <p className="text-xs text-destructive">{brokerForm.formState.errors.gstin.message}</p>}
                 </div>
 
                 <div className="space-y-2">
                   <label htmlFor="broker_pan" className="text-sm font-medium">PAN</label>
-                  <input id="broker_pan" {...brokerForm.register("pan")} className="w-full rounded-xl border border-border bg-background px-4 py-2.5 text-sm focus:border-primary focus:ring-2 focus:ring-primary/20" />
+                  <input id="broker_pan" maxLength={10} placeholder="AAPFU0939F" {...brokerForm.register("pan")} className="w-full rounded-xl border border-border bg-background px-4 py-2.5 text-sm font-mono uppercase focus:border-primary focus:ring-2 focus:ring-primary/20" />
+                  {brokerForm.formState.errors.pan && <p className="text-xs text-destructive">{brokerForm.formState.errors.pan.message}</p>}
                 </div>
               </div>
 
@@ -500,7 +521,8 @@ export default function ProfilePageContent() {
                 </div>
                 <div className="space-y-2">
                   <label htmlFor="vendor_gstin" className="text-sm font-medium">GSTIN</label>
-                  <input id="vendor_gstin" {...vendorForm.register("gstin")} className="w-full rounded-xl border border-border bg-background px-4 py-2.5 text-sm focus:border-primary focus:ring-2 focus:ring-primary/20" />
+                  <input id="vendor_gstin" maxLength={15} placeholder="27AAPFU0939F1ZV" {...vendorForm.register("gstin")} className="w-full rounded-xl border border-border bg-background px-4 py-2.5 text-sm font-mono uppercase focus:border-primary focus:ring-2 focus:ring-primary/20" />
+                  {vendorForm.formState.errors.gstin && <p className="text-xs text-destructive">{vendorForm.formState.errors.gstin.message}</p>}
                 </div>
                 <div className="space-y-2">
                   <label htmlFor="vendor_business_type" className="text-sm font-medium">Business Type</label>

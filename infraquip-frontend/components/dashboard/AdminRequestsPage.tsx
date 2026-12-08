@@ -6,7 +6,7 @@ import {
   Clock, CheckCircle, XCircle, ChevronLeft, ChevronRight,
   User, Building2, MapPin, Phone, Hash, MessageSquare,
   HardHat, Handshake, RefreshCw, Loader2, Key, Eye, EyeOff,
-  Sparkles, AlertCircle, Check
+  Sparkles, AlertCircle, Check, ShieldCheck
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn, scrollToTop } from "@/lib/utils";
@@ -36,7 +36,20 @@ interface AccountRequest {
   message: string | null;
   status: RequestStatus;
   rejection_reason: string | null;
+  company_exists?: boolean;
   created_at: string;
+}
+
+interface GstVerificationResult {
+  gstin: string;
+  legal_name: string | null;
+  trade_name: string | null;
+  status: string;
+  state?: string | null;
+  taxpayer_type?: string | null;
+  address?: string | null;
+  mode: string;
+  note?: string | null;
 }
 
 interface RequestsResponse {
@@ -150,7 +163,27 @@ function ApproveModal({
 }) {
   const [mode, setMode] = useState<"auto" | "manual">("auto");
   const [manualPassword, setManualPassword] = useState("");
+  const [gstInfo, setGstInfo] = useState<GstVerificationResult | null>(null);
+  const [gstLoading, setGstLoading] = useState(false);
+  const [gstError, setGstError] = useState<string | null>(null);
   const validation = validateTempPassword(manualPassword);
+
+  const gstinCandidate = request.gstin_pan?.trim().toUpperCase() || "";
+  const canVerifyGst = gstinCandidate.length === 15;
+
+  const handleVerifyGst = async () => {
+    if (!canVerifyGst || gstLoading) return;
+    setGstLoading(true);
+    setGstError(null);
+    try {
+      const { data } = await apiClient.get<GstVerificationResult>(`/account-requests/admin/verify-gst/${encodeURIComponent(gstinCandidate)}`);
+      setGstInfo(data);
+    } catch (err: any) {
+      setGstError(err?.response?.data?.detail || err?.message || "Failed to verify GSTIN.");
+    } finally {
+      setGstLoading(false);
+    }
+  };
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -206,7 +239,59 @@ function ApproveModal({
           {request.company_name && (
             <p className="text-xs text-muted-foreground font-medium flex items-center gap-1 pt-0.5">
               <Building2 className="h-3 w-3" /> {request.company_name}
+              {request.company_exists && (
+                <span className="ml-1.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                  Existing Company (Additional User)
+                </span>
+              )}
             </p>
+          )}
+          {request.gstin_pan && (
+            <div className="pt-2 space-y-2 border-t border-border/60 mt-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-mono text-foreground">
+                  Tax ID: {request.gstin_pan}
+                </span>
+                {canVerifyGst && (
+                  <button
+                    type="button"
+                    onClick={handleVerifyGst}
+                    disabled={gstLoading}
+                    className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {gstLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}
+                    Verify GST
+                  </button>
+                )}
+              </div>
+              {gstError && (
+                <p className="text-[11px] text-destructive">{gstError}</p>
+              )}
+              {gstInfo && (
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5 text-[11px] space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      {gstInfo.status}
+                    </span>
+                    <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                      {gstInfo.mode}
+                    </span>
+                  </div>
+                  {gstInfo.legal_name && (
+                    <p><span className="text-muted-foreground">Legal Name:</span> <strong>{gstInfo.legal_name}</strong></p>
+                  )}
+                  {gstInfo.trade_name && (
+                    <p><span className="text-muted-foreground">Trade Name:</span> <strong>{gstInfo.trade_name}</strong></p>
+                  )}
+                  {gstInfo.state && (
+                    <p><span className="text-muted-foreground">State:</span> {gstInfo.state}</p>
+                  )}
+                  {gstInfo.note && (
+                    <p className="text-muted-foreground leading-relaxed">{gstInfo.note}</p>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -336,6 +421,12 @@ function RequestCard({
           </div>
         )}
       </div>
+
+      {req.company_exists && (
+        <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+          Company GSTIN/PAN already exists — approving adds as additional company user.
+        </div>
+      )}
 
       {/* Message */}
       {req.message && (

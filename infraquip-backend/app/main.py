@@ -65,7 +65,33 @@ async def lifespan(app: FastAPI):
             await conn.execute(text("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS duration_unit VARCHAR(20);"))
             await conn.execute(text("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS duration_value INTEGER;"))
             await conn.execute(text("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS pincode VARCHAR(20);"))
+            await conn.execute(text("ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS negotiation_offers JSONB;"))
             await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS idx_enquiries_enquiry_number ON enquiries (enquiry_number);"))
+            await conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS companies (
+                    id UUID PRIMARY KEY,
+                    name VARCHAR(300) NOT NULL,
+                    gstin VARCHAR(20) UNIQUE,
+                    pan VARCHAR(15) UNIQUE,
+                    city VARCHAR(100),
+                    state VARCHAR(100),
+                    is_verified BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+            """))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id) ON DELETE SET NULL;"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_company_primary BOOLEAN NOT NULL DEFAULT TRUE;"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS company_approved BOOLEAN NOT NULL DEFAULT TRUE;"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS company_approved_at TIMESTAMPTZ;"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS company_approved_by UUID;"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_users_company_id ON users (company_id);"))
+            await conn.execute(text("ALTER TABLE machines ADD COLUMN IF NOT EXISTS is_duplicate_flag BOOLEAN NOT NULL DEFAULT FALSE;"))
+            await conn.execute(text("ALTER TABLE machines ADD COLUMN IF NOT EXISTS duplicate_of_machine_id UUID REFERENCES machines(id) ON DELETE SET NULL;"))
+            await conn.execute(text("ALTER TABLE machines ADD COLUMN IF NOT EXISTS ownership_docs_requested BOOLEAN NOT NULL DEFAULT FALSE;"))
+            await conn.execute(text("ALTER TABLE machines ADD COLUMN IF NOT EXISTS ownership_docs_requested_at TIMESTAMPTZ;"))
+            await conn.execute(text("ALTER TABLE machines ADD COLUMN IF NOT EXISTS ownership_docs_note TEXT;"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_machines_duplicate_flag ON machines (is_duplicate_flag);"))
         logger.info("Enquiries schema columns verified/updated.")
     except Exception as e:
         logger.warning(f"Auto-schema check note: {e}")

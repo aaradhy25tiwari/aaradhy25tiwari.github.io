@@ -123,6 +123,13 @@ class Machine(Base):
     machine_serial_no = Column(String(100), nullable=True)
     serial_plate_photo_url = Column(Text, nullable=True)  # Admin-only for age validation
 
+    # ── Duplicate Detection & Ownership Verification ──────────
+    is_duplicate_flag = Column(Boolean, default=False, nullable=False)
+    duplicate_of_machine_id = Column(UUID(as_uuid=True), ForeignKey("machines.id", ondelete="SET NULL"), nullable=True)
+    ownership_docs_requested = Column(Boolean, default=False, nullable=False)
+    ownership_docs_requested_at = Column(DateTime(timezone=True), nullable=True)
+    ownership_docs_note = Column(Text, nullable=True)
+
     # ── Detailed Term Sheets ──────────────────────────────────
     rental_term_sheet = Column(JSONB(none_as_null=True), nullable=True)
     sale_term_sheet = Column(JSONB(none_as_null=True), nullable=True)
@@ -182,6 +189,7 @@ class Machine(Base):
         Index("idx_machines_city", "city"),
         Index("idx_machines_running_cond", "running_condition"),
         Index("idx_machines_ownership", "ownership_type"),
+        Index("idx_machines_duplicate_flag", "is_duplicate_flag"),
         Index("idx_machines_search_vector", "search_vector", postgresql_using="gin"),
     )
 

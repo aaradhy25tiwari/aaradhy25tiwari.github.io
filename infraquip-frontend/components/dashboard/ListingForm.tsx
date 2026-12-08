@@ -21,6 +21,7 @@ import {
 
 export { DEFAULT_RENTAL_TERMS, DEFAULT_SALE_TERMS, calculateHasCustomTerms };
 import apiClient from "@/lib/api/client";
+import { useAuth } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { cn, scrollToTop, sortCategoriesAlphabetical } from "@/lib/utils";
 import type { Category, Machine } from "@/types/machine";
@@ -200,6 +201,7 @@ const EMPTY_FORM_VALUES: Partial<FormData> = {
 // ── Component ─────────────────────────────────────────────────
 export function ListingForm({ machine }: ListingFormProps) {
   const DRAFT_KEY = "infraquip_listing_draft";
+  const { user } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
   const isEditing = !!machine;
@@ -223,6 +225,7 @@ export function ListingForm({ machine }: ListingFormProps) {
       ? machine.serial_plate_photo_url
       : null
   );
+  const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
 
   // ── Term Sheet State ──
   const [rentalTerms, setRentalTerms] = useState<RentalTermSheet | null>(
@@ -233,6 +236,10 @@ export function ListingForm({ machine }: ListingFormProps) {
   );
   const [previousListingsTerms, setPreviousListingsTerms] = useState<any[]>([]);
   const [isSavingTerms, setIsSavingTerms] = useState(false);
+
+  const updateRentalScope = <K extends keyof RentalTermSheet>(key: K, value: RentalTermSheet[K]) => {
+    setRentalTerms((prev) => ({ ...(prev || DEFAULT_RENTAL_TERMS), [key]: value }));
+  };
 
   const handleSerialPlateUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -747,7 +754,49 @@ export function ListingForm({ machine }: ListingFormProps) {
 
   const listingType = watch("listing_type");
   const contactForPrice = watch("contact_for_price");
+  const watchedRegNo = watch("registration_number");
+  const watchedChassisNo = watch("chassis_number");
+  const watchedSerialNo = watch("machine_serial_no");
   const allValues = watch();
+
+  // Check if equipment serial/registration number is already actively listed by another user
+  useEffect(() => {
+    const reg = (watchedRegNo || "").trim();
+    const sr = (watchedSerialNo || "").trim();
+    const ch = (watchedChassisNo || "").trim();
+    if (reg.length < 3 && sr.length < 3 && ch.length < 3) {
+      setDuplicateWarning(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams();
+        if (reg.length >= 3) params.set("registration_number", reg);
+        if (sr.length >= 3) params.set("machine_serial_no", sr);
+        if (ch.length >= 3) params.set("chassis_number", ch);
+        if (machine?.id) params.set("exclude_machine_id", machine.id);
+        const { data } = await apiClient.get<{ is_duplicate: boolean; message: string | null }>(
+          `/vendor/check-duplicate-equipment?${params.toString()}`
+        );
+        if (!cancelled) {
+          setDuplicateWarning(
+            data.is_duplicate
+              ? data.message || "This equipment has already been enlisted by another user"
+              : null
+          );
+        }
+      } catch {
+        if (!cancelled) setDuplicateWarning(null);
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [watchedRegNo, watchedChassisNo, watchedSerialNo, machine?.id]);
 
   // Reset negotiable if vendor switches to Contact for Price
   useEffect(() => {
@@ -1079,6 +1128,30 @@ export function ListingForm({ machine }: ListingFormProps) {
             ? "Your listing has been updated successfully."
             : "Your machine is now pending admin review. We'll notify you once it's approved."}
         </p>
+      </div>
+    );
+  }
+
+  const isPendingPrimaryApproval =
+    Boolean(user?.company_id) && user?.is_company_primary === false && user?.company_approved === false;
+
+  if (isPendingPrimaryApproval) {
+    return (
+      <div className="rounded-3xl border border-amber-500/30 bg-amber-500/10 p-8 text-center space-y-4">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300">
+          <AlertTriangle className="h-7 w-7" />
+        </div>
+        <h2 className="text-xl font-semibold text-foreground">
+          Primary User Approval Required
+        </h2>
+        <p className="mx-auto max-w-lg text-sm text-muted-foreground">
+          Your account was registered as an Additional User under your company&apos;s GSTIN/PAN. Your company&apos;s Primary User must approve your account before you can post or edit equipment listings on behalf of the company.
+        </p>
+        <div>
+          <Button type="button" variant="outline" onClick={() => router.push("/dashboard/vendor/listings")}>
+            Back to My Listings
+          </Button>
+        </div>
       </div>
     );
   }
@@ -1476,86 +1549,108 @@ export function ListingForm({ machine }: ListingFormProps) {
                         }}
                       />
                     </Field>
+                  </div>
+                )}
 
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium text-foreground flex items-center justify-between">
-                        <span>Serial Number Plate / Nameplate Photo *</span>
-                        <span className="text-[11px] text-amber-500 font-semibold bg-amber-500/10 px-2 py-0.5 rounded">
-                          🔒 Only for Admin View — Machine Age Validation
-                        </span>
-                      </label>
-                      <p className="text-xs text-muted-foreground">
-                        Upload a clear close-up photo of the metal specification / serial plate showing the Year of Manufacture. This photo is completely confidential and strictly used by platform administrators to validate machine age.
+                {/* Duplicate Equipment Warning (non-blocking — allows apply & flags for Admin review) */}
+                {duplicateWarning && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2.5 animate-in fade-in">
+                    <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">{duplicateWarning}</p>
+                      <p className="text-[11px] opacity-90">
+                        You may still submit this application. Our Admin team will flag this as a Duplicate Entry and request ownership proof (or written owner consent) from both parties before approval.
                       </p>
-
-                      {watch("serial_plate_photo_url") ? (
-                        <div className="flex items-center gap-4 rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3">
-                          {platePreviewUrl ? (
-                            <img
-                              src={platePreviewUrl}
-                              alt="Serial Plate Preview"
-                              className="h-16 w-24 object-cover rounded-lg border border-border bg-black/40"
-                            />
-                          ) : (
-                            <div className="h-16 w-24 rounded-lg border border-border bg-muted/40 flex items-center justify-center text-muted-foreground text-[10px] text-center p-1 font-medium">
-                              Plate photo stored
-                            </div>
-                          )}
-                          <div className="flex-1 min-w-0">
-                            <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                              <CheckCircle className="h-3.5 w-3.5" /> Nameplate photo attached
-                            </p>
-                            <p className="text-[11px] text-muted-foreground truncate">
-                              Securely stored for administrator age review.
-                            </p>
-                          </div>
-                          <label className="text-xs font-medium text-primary hover:underline cursor-pointer">
-                            Replace Photo
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              className="hidden"
-                              onChange={handleSerialPlateUpload}
-                            />
-                          </label>
-                        </div>
-                      ) : (
-                        <div className="rounded-xl border border-dashed border-border bg-background/50 p-6 text-center">
-                          {isUploadingPlate ? (
-                            <div className="flex flex-col items-center justify-center gap-2">
-                              <Loader2 className="h-6 w-6 animate-spin text-primary" />
-                              <p className="text-xs font-medium text-muted-foreground">Uploading nameplate photo securely...</p>
-                            </div>
-                          ) : (
-                            <label className="flex flex-col items-center justify-center cursor-pointer gap-2">
-                              <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center text-primary">
-                                <Upload className="h-5 w-5" />
-                              </div>
-                              <span className="text-xs font-semibold text-foreground">
-                                Click to upload Serial Number Plate photo
-                              </span>
-                              <span className="text-[11px] text-muted-foreground">
-                                PNG, JPG or WebP up to 10MB
-                              </span>
-                              <input
-                                type="file"
-                                accept="image/jpeg,image/png,image/webp"
-                                className="hidden"
-                                onChange={handleSerialPlateUpload}
-                              />
-                            </label>
-                          )}
-                        </div>
-                      )}
-                      {plateUploadError && (
-                        <p className="text-xs text-destructive">{plateUploadError}</p>
-                      )}
-                      {rtoError && !watch("serial_plate_photo_url") && (
-                        <p className="text-xs text-destructive">{rtoError}</p>
-                      )}
                     </div>
                   </div>
                 )}
+
+                {/* Dedicated Private Plate Photo Upload (Mandatory for Non-Registrable, Optional for RTO) */}
+                <div className="space-y-2 pt-2">
+                  <label className="text-sm font-medium text-foreground flex items-center justify-between flex-wrap gap-2">
+                    <span>
+                      {watch("is_rto_registered")
+                        ? "Vehicle Registration / Number Plate Photo (Optional)"
+                        : "Serial Number Plate / Nameplate Photo *"}
+                    </span>
+                    <span className="text-[11px] text-amber-500 font-semibold bg-amber-500/10 px-2 py-0.5 rounded">
+                      🔒 Admin Only — Hidden from Customers
+                    </span>
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {watch("is_rto_registered")
+                      ? "Optionally upload a close-up of the registration plate / chassis plate. Stored separately from public photos and visible only to Admin."
+                      : "Upload a clear close-up photo of the metal specification / serial plate showing the Year of Manufacture. This photo is strictly hidden from customers and used only by Admin for age validation."}
+                  </p>
+
+                  {watch("serial_plate_photo_url") ? (
+                    <div className="flex items-center gap-4 rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3">
+                      {platePreviewUrl ? (
+                        <img
+                          src={platePreviewUrl}
+                          alt="Plate Photo Preview"
+                          className="h-16 w-24 object-cover rounded-lg border border-border bg-black/40"
+                        />
+                      ) : (
+                        <div className="h-16 w-24 rounded-lg border border-border bg-muted/40 flex items-center justify-center text-muted-foreground text-[10px] text-center p-1 font-medium">
+                          Plate photo stored
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                          <CheckCircle className="h-3.5 w-3.5" /> Private verification photo attached
+                        </p>
+                        <p className="text-[11px] text-muted-foreground truncate">
+                          Stored securely in admin-only verification storage.
+                        </p>
+                      </div>
+                      <label className="text-xs font-medium text-primary hover:underline cursor-pointer">
+                        Replace Photo
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={handleSerialPlateUpload}
+                        />
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-border bg-background/50 p-6 text-center">
+                      {isUploadingPlate ? (
+                        <div className="flex flex-col items-center justify-center gap-2">
+                          <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                          <p className="text-xs font-medium text-muted-foreground">Uploading verification plate photo securely...</p>
+                        </div>
+                      ) : (
+                        <label className="flex flex-col items-center justify-center cursor-pointer gap-2">
+                          <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center text-primary">
+                            <Upload className="h-5 w-5" />
+                          </div>
+                          <span className="text-xs font-semibold text-foreground">
+                            {watch("is_rto_registered")
+                              ? "Click to upload Registration / Plate photo (Admin Only)"
+                              : "Click to upload Serial Number Plate photo"}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            PNG, JPG or WebP up to 10MB
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            className="hidden"
+                            onChange={handleSerialPlateUpload}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {plateUploadError && (
+                    <p className="text-xs text-destructive">{plateUploadError}</p>
+                  )}
+                  {!watch("is_rto_registered") && rtoError && !watch("serial_plate_photo_url") && (
+                    <p className="text-xs text-destructive">{rtoError}</p>
+                  )}
+                </div>
               </div>
 
               {/* Description spanning full width below 2-column grid */}
@@ -1767,6 +1862,97 @@ export function ListingForm({ machine }: ListingFormProps) {
                         </p>
                       </div>
                     </div>
+
+                    {/* Structured Rental Scope Considerations (Vendor vs Client Scope) */}
+                    {(() => {
+                      const activeScope = rentalTerms || DEFAULT_RENTAL_TERMS;
+                      const scopeItems = [
+                        {
+                          label: "Operator Salary",
+                          isVendor: activeScope.operators_included,
+                          onToggle: (v: boolean) => updateRentalScope("operators_included", v),
+                        },
+                        {
+                          label: "Operator Food",
+                          isVendor: activeScope.operator_food === "vendor_provided",
+                          onToggle: (v: boolean) => updateRentalScope("operator_food", v ? "vendor_provided" : "customer_provides"),
+                          disabled: !activeScope.operators_included,
+                        },
+                        {
+                          label: "Operator Accommodation",
+                          isVendor: activeScope.operator_accommodation === "vendor_provided",
+                          onToggle: (v: boolean) => updateRentalScope("operator_accommodation", v ? "vendor_provided" : "customer_provides"),
+                          disabled: !activeScope.operators_included,
+                        },
+                        {
+                          label: "Fuel",
+                          isVendor: activeScope.fuel_included,
+                          onToggle: (v: boolean) => updateRentalScope("fuel_included", v),
+                        },
+                        {
+                          label: "Mobilization / Demobilization",
+                          isVendor: activeScope.mob_demob_type === "free_over_3months",
+                          onToggle: (v: boolean) => updateRentalScope("mob_demob_type", v ? "free_over_3months" : "customer_actuals"),
+                        },
+                        {
+                          label: "Routine Maintenance",
+                          isVendor: (activeScope.maintenance_scope || "vendor_scope") === "vendor_scope",
+                          onToggle: (v: boolean) => updateRentalScope("maintenance_scope", v ? "vendor_scope" : "client_scope"),
+                        },
+                      ];
+
+                      return (
+                        <div className="mt-4 rounded-xl border border-border bg-muted/20 p-4 space-y-3">
+                          <div>
+                            <p className="text-xs font-semibold text-foreground uppercase tracking-wider">
+                              Rental Considerations — Scope Breakdown
+                            </p>
+                            <p className="text-[11px] text-muted-foreground mt-0.5">
+                              Specify what is included in the above rental rate (Vendor&apos;s Scope vs Client&apos;s Scope). You can refine full shift/SLA details in the Term Sheet step.
+                            </p>
+                          </div>
+                          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                            {scopeItems.map((item) => (
+                              <div
+                                key={item.label}
+                                className={cn(
+                                  "rounded-lg border border-border bg-background p-2.5 space-y-2",
+                                  item.disabled && "opacity-50 pointer-events-none"
+                                )}
+                              >
+                                <p className="text-xs font-semibold text-foreground">{item.label}</p>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => item.onToggle(true)}
+                                    className={cn(
+                                      "rounded-md px-2 py-1 text-[11px] font-medium border transition cursor-pointer",
+                                      item.isVendor
+                                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold"
+                                        : "border-border bg-muted/30 text-muted-foreground hover:bg-muted"
+                                    )}
+                                  >
+                                    Vendor Scope
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => item.onToggle(false)}
+                                    className={cn(
+                                      "rounded-md px-2 py-1 text-[11px] font-medium border transition cursor-pointer",
+                                      !item.isVendor
+                                        ? "border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold"
+                                        : "border-border bg-muted/30 text-muted-foreground hover:bg-muted"
+                                    )}
+                                  >
+                                    Client Scope
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               )}

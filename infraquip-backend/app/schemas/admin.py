@@ -19,6 +19,7 @@ class ReviewQueueItem(BaseModel):
     make: str
     model: str
     vendor_name: str
+    vendor_email: Optional[str] = None
     city: str
     state: str
     submitted_at: datetime
@@ -36,6 +37,12 @@ class ReviewQueueItem(BaseModel):
     has_sale_terms: bool = False
     rental_term_sheet: Optional[Any] = None
     sale_term_sheet: Optional[Any] = None
+    is_duplicate_flag: bool = False
+    duplicate_of_machine_id: Optional[UUID] = None
+    duplicate_conflict: Optional[dict] = None
+    ownership_docs_requested: bool = False
+    ownership_docs_note: Optional[str] = None
+    ownership_documents: List[dict] = []
 
 
 class ReviewQueueResponse(BaseModel):

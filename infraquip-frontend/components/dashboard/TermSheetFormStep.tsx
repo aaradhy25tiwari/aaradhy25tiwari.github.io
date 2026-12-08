@@ -174,7 +174,7 @@ export function TermSheetFormStep({
             {/* Operator Scope */}
             <div className="space-y-2">
               <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5 text-blue-500" /> Operator / Crew Scope
+                <Users className="h-3.5 w-3.5 text-blue-500" /> Operator Salary &amp; Crew Scope
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -187,8 +187,8 @@ export function TermSheetFormStep({
                       : "border-border bg-background text-muted-foreground hover:bg-muted/50"
                   )}
                 >
-                  <p className="font-semibold">Operator Included</p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">Certified driver provided</p>
+                  <p className="font-semibold">Operator Salary Included</p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">Vendor provides &amp; pays operator</p>
                 </button>
                 <button
                   type="button"
@@ -330,6 +330,22 @@ export function TermSheetFormStep({
                 />
               </div>
             )}
+
+            {/* Routine Maintenance Scope */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                <Wrench className="h-3.5 w-3.5 text-primary" /> Routine Maintenance Scope
+              </label>
+              <select
+                value={rentalTerms.maintenance_scope || "vendor_scope"}
+                onChange={(e) => updateRental("maintenance_scope", e.target.value)}
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
+              >
+                <option value="vendor_scope">Vendor&apos;s Scope (Included in rental rate)</option>
+                <option value="client_scope">Client&apos;s Scope (Customer handles routine servicing)</option>
+                <option value="shared_routine_client_major_vendor">Shared (Consumables/lubricants by Client, major repairs by Vendor)</option>
+              </select>
+            </div>
 
             {/* Maintenance Breakdown SLA */}
             <div className="space-y-1.5">

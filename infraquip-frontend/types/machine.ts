@@ -20,6 +20,7 @@ export interface RentalTermSheet {
   mob_demob_charge?: number;
   operator_accommodation: "customer_provides" | "vendor_provided" | "not_applicable" | string;
   operator_food: "customer_provides" | "vendor_provided" | "not_applicable" | string;
+  maintenance_scope?: "vendor_scope" | "client_scope" | "shared_routine_client_major_vendor" | string;
   maintenance_sla_hours: number;
   security_deposit_months?: number;
   advance_rent_months?: number;
@@ -53,6 +54,7 @@ export const DEFAULT_RENTAL_TERMS: RentalTermSheet = {
   mob_demob_charge: 0,
   operator_accommodation: "customer_provides",
   operator_food: "customer_provides",
+  maintenance_scope: "vendor_scope",
   maintenance_sla_hours: 24,
   security_deposit_months: 1,
   advance_rent_months: 1,
@@ -186,6 +188,12 @@ export interface Machine {
   sale_term_sheet?: SaleTermSheet;
   has_custom_terms?: boolean;
   is_term_sheet_locked?: boolean;
+
+  // Duplicate & Ownership Verification
+  is_duplicate_flag?: boolean;
+  duplicate_of_machine_id?: string;
+  ownership_docs_requested?: boolean;
+  ownership_docs_note?: string;
 }
 
 export interface MachineListItem {
@@ -231,6 +239,9 @@ export interface MachineListItem {
   fuel_included?: boolean;
   operators_included?: boolean;
   has_custom_terms?: boolean;
+  is_duplicate_flag?: boolean;
+  ownership_docs_requested?: boolean;
+  ownership_docs_note?: string;
 }
 
 export interface VendorPublic {

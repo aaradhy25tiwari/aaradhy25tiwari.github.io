@@ -4,10 +4,19 @@ import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { Loader2, Plus, Eye, Pencil, Pause, Play, Trash2, Search, X, RotateCw, Clock, CheckCircle } from "lucide-react";
+import { Loader2, Plus, Eye, Pencil, Pause, Play, Trash2, Search, X, RotateCw, Clock, CheckCircle, AlertTriangle, Upload, FileText, ExternalLink, Users, ShieldCheck, ShieldAlert } from "lucide-react";
 import apiClient from "@/lib/api/client";
+import { useAuth } from "@/hooks/useAuth";
 import { formatINR, formatRelativeTime, cn, scrollToTop } from "@/lib/utils";
-import type { MachineListItem, MachineStatus } from "@/types/machine";
+import type { MachineListItem } from "@/types/machine";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 const statusStyles: Record<string, string> = {
   approved: "badge-status-approved",
@@ -17,12 +26,51 @@ const statusStyles: Record<string, string> = {
 };
 
 export function VendorListingsPage() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const urlStatus = searchParams.get("status");
   const [statusFilter, setStatusFilter] = useState<string | null>(urlStatus || null);
   const [page, setPage] = useState(1);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [docsTarget, setDocsTarget] = useState<MachineListItem | null>(null);
+  const [docsList, setDocsList] = useState<Array<{ id: string; doc_type: string; original_filename?: string; url?: string; created_at?: string }>>([]);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
+
+  const openDocsModal = async (machine: MachineListItem) => {
+    setDocsTarget(machine);
+    setDocError(null);
+    setDocsLoading(true);
+    try {
+      const { data } = await apiClient.get<{ documents: typeof docsList }>(`/vendor/listings/${machine.id}/documents`);
+      setDocsList(data.documents || []);
+    } catch {
+      setDocsList([]);
+    } finally {
+      setDocsLoading(false);
+    }
+  };
+
+  const handleUploadOwnershipDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !docsTarget) return;
+    setUploadingDoc(true);
+    setDocError(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("doc_type", "ownership");
+      const { data } = await apiClient.post(`/vendor/listings/${docsTarget.id}/documents`, fd);
+      setDocsList((prev) => [data, ...prev]);
+    } catch (err: any) {
+      setDocError(err?.response?.data?.detail || err?.message || "Failed to upload document.");
+    } finally {
+      setUploadingDoc(false);
+      e.target.value = "";
+    }
+  };
 
   useEffect(() => {
     setStatusFilter(urlStatus || null);
@@ -69,6 +117,44 @@ export function VendorListingsPage() {
     },
   });
 
+  const { data: companyTeam } = useQuery<{
+    has_company: boolean;
+    is_primary: boolean;
+    company_approved: boolean;
+    company?: { id: string; name: string; gstin?: string | null; pan?: string | null } | null;
+    members: Array<{
+      id: string;
+      full_name: string;
+      email: string;
+      phone?: string | null;
+      role: string;
+      is_company_primary: boolean;
+      company_approved: boolean;
+      created_at?: string | null;
+    }>;
+  }>({
+    queryKey: ["vendor-company-users"],
+    queryFn: async () => {
+      const { data } = await apiClient.get("/vendor/company-users");
+      return data;
+    },
+  });
+
+  const companyMemberAction = useMutation({
+    mutationFn: async ({ memberId, action }: { memberId: string; action: "approve" | "revoke" }) => {
+      const { data } = await apiClient.post(`/vendor/company-users/${memberId}/${action}`);
+      return data;
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["vendor-company-users"] });
+      setSuccessMsg(res.message || "Updated team member permissions.");
+      setTimeout(() => setSuccessMsg(null), 4000);
+    },
+  });
+
+  const isPendingCompanyApproval =
+    Boolean(user?.company_id) && user?.is_company_primary === false && user?.company_approved === false;
+
   const filters = [
     { label: "All", value: null },
     { label: "Approved", value: "approved" },
@@ -87,14 +173,100 @@ export function VendorListingsPage() {
             {data ? `${data.total} listing${data.total !== 1 ? "s" : ""}` : "Manage your equipment"}
           </p>
         </div>
-        <Link
-          href="/dashboard/vendor/listings/new"
-          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
-        >
-          <Plus className="h-4 w-4" />
-          Add Machine
-        </Link>
+        {isPendingCompanyApproval ? (
+          <span
+            title="Primary User approval required before posting listings"
+            className="inline-flex items-center gap-2 rounded-xl bg-muted px-4 py-2.5 text-sm font-semibold text-muted-foreground cursor-not-allowed opacity-70"
+          >
+            <Plus className="h-4 w-4" />
+            Add Machine
+          </span>
+        ) : (
+          <Link
+            href="/dashboard/vendor/listings/new"
+            className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
+          >
+            <Plus className="h-4 w-4" />
+            Add Machine
+          </Link>
+        )}
       </div>
+
+      {isPendingCompanyApproval && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-300">
+          <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold">Pending Approval from Company Primary User</p>
+            <p className="text-xs mt-1 opacity-90">
+              You were added as an Additional User under your company&apos;s GSTIN/PAN. Your Primary User must approve your account before you can post or edit equipment listings on behalf of the company.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {companyTeam?.has_company && companyTeam.is_primary && companyTeam.members.length > 1 && (
+        <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-primary" />
+              <h2 className="text-sm font-semibold">
+                Company Team Permissions ({companyTeam.company?.name || "Company"})
+              </h2>
+            </div>
+            {companyTeam.company?.gstin && (
+              <span className="font-mono text-[11px] text-muted-foreground bg-muted px-2 py-0.5 rounded">
+                GSTIN: {companyTeam.company.gstin}
+              </span>
+            )}
+          </div>
+          <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
+            {companyTeam.members
+              .filter((m) => !m.is_company_primary)
+              .map((member) => (
+                <div key={member.id} className="flex items-center justify-between gap-3 bg-background px-4 py-3 text-xs flex-wrap">
+                  <div>
+                    <div className="font-semibold flex items-center gap-2">
+                      <span>{member.full_name}</span>
+                      {member.company_approved ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <ShieldCheck className="h-3 w-3" /> Approved
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          <Clock className="h-3 w-3" /> Awaiting Your Approval
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground mt-0.5">
+                      {member.email}{member.phone ? ` · ${member.phone}` : ""}
+                    </p>
+                  </div>
+                  <div>
+                    {member.company_approved ? (
+                      <button
+                        type="button"
+                        disabled={companyMemberAction.isPending}
+                        onClick={() => companyMemberAction.mutate({ memberId: member.id, action: "revoke" })}
+                        className="rounded-lg border border-destructive/40 px-3 py-1.5 text-[11px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50 cursor-pointer"
+                      >
+                        Revoke Access
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={companyMemberAction.isPending}
+                        onClick={() => companyMemberAction.mutate({ memberId: member.id, action: "approve" })}
+                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        Approve User
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {successMsg && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-sm font-medium text-emerald-600 animate-in fade-in duration-200">
@@ -211,11 +383,33 @@ export function VendorListingsPage() {
                             : `Valid until ${new Date(machine.expires_at).toLocaleDateString()}`}
                         </span>
                       )}
+
+                      {machine.is_duplicate_flag && (
+                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                          <AlertTriangle className="h-3 w-3" /> Duplicate Check
+                        </span>
+                      )}
+                      {machine.ownership_docs_requested && (
+                        <span className="inline-flex items-center gap-1 rounded bg-destructive/15 border border-destructive/30 px-2 py-0.5 text-[10px] font-semibold text-destructive">
+                          <FileText className="h-3 w-3" /> Ownership Proof Requested
+                        </span>
+                      )}
                     </div>
                   </div>
                 </Link>
                 
                 <div className="flex shrink-0 items-center gap-1.5 z-10 justify-end flex-wrap">
+                  {(machine.ownership_docs_requested || machine.is_duplicate_flag) && (
+                    <button
+                      type="button"
+                      onClick={() => openDocsModal(machine)}
+                      className="flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 transition cursor-pointer"
+                      title="Upload RC, Purchase Invoice, or Owner Authorization"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Ownership Docs
+                    </button>
+                  )}
                   {/* Reactivate Button for inactive, unavailable, paused, or expired listings */}
                   {isInactive && (
                     <button
@@ -295,6 +489,79 @@ export function VendorListingsPage() {
           )}
         </div>
       )}
+
+      {/* Ownership Document Upload Modal */}
+      <Dialog open={!!docsTarget} onOpenChange={(o) => !o && setDocsTarget(null)}>
+        <DialogContent className="max-w-md">
+          {docsTarget && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Ownership Verification Documents</DialogTitle>
+                <DialogDescription>
+                  Upload RC Book, purchase invoice, or written owner authorization for <strong>{docsTarget.title}</strong>. Visible only to Platform Admins.
+                </DialogDescription>
+              </DialogHeader>
+
+              {docsTarget.ownership_docs_note && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  <strong>Admin Request:</strong> {docsTarget.ownership_docs_note}
+                </div>
+              )}
+
+              <div className="space-y-3 my-2">
+                <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-muted/20 p-5 text-center cursor-pointer hover:border-primary/40 transition">
+                  {uploadingDoc ? (
+                    <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                  ) : (
+                    <Upload className="h-5 w-5 text-primary mb-1" />
+                  )}
+                  <span className="text-xs font-semibold">
+                    {uploadingDoc ? "Uploading..." : "Click to upload PDF, JPG, PNG or WebP"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="application/pdf,image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    disabled={uploadingDoc}
+                    onChange={handleUploadOwnershipDoc}
+                  />
+                </label>
+
+                {docError && <p className="text-xs text-destructive">{docError}</p>}
+
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {docsLoading ? (
+                    <div className="flex justify-center py-4"><Loader2 className="h-4 w-4 animate-spin" /></div>
+                  ) : docsList.length === 0 ? (
+                    <p className="text-xs text-muted-foreground text-center py-2">No ownership documents uploaded yet.</p>
+                  ) : (
+                    docsList.map((doc) => (
+                      <div key={doc.id} className="flex items-center justify-between rounded-lg border border-border bg-background px-3 py-2 text-xs">
+                        <span className="truncate font-medium">{doc.original_filename || doc.doc_type}</span>
+                        {doc.url && (
+                          <a href={doc.url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline flex items-center gap-1 shrink-0 ml-2">
+                            View <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <DialogFooter>
+                <button
+                  type="button"
+                  onClick={() => setDocsTarget(null)}
+                  className="rounded-xl border border-border px-4 py-2 text-xs font-semibold hover:bg-muted cursor-pointer"
+                >
+                  Close
+                </button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -86,13 +86,205 @@ def validate_and_inspect_image(content: bytes) -> tuple[str, str]:
         )
 
 
+def _merge_boxes(boxes: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+    """Merge overlapping or closely adjacent bounding boxes."""
+    merged: list[tuple[int, int, int, int]] = []
+    for box in boxes:
+        x1, y1, x2, y2 = box
+        did_merge = False
+        for idx, (mx1, my1, mx2, my2) in enumerate(merged):
+            if x1 <= mx2 + 8 and x2 >= mx1 - 8 and y1 <= my2 + 6 and y2 >= my1 - 6:
+                merged[idx] = (min(x1, mx1), min(y1, my1), max(x2, mx2), max(y2, my2))
+                did_merge = True
+                break
+        if not did_merge:
+            merged.append(box)
+    return merged
+
+
+def _auto_blur_sensitive_regions(img: "Image.Image") -> "Image.Image":
+    """
+    Automated sensitive-region blurring for:
+    - Vehicle registration / license plates
+    - Painted phone numbers & owner names on machinery panels/booms
+    - Company logos & emblem decals
+
+    1. If OpenCV (`cv2`) is available, uses Sobel-X + morphological closing + contour aspect-ratio
+       heuristics (plus Haar license plate cascade when bundled).
+    2. Otherwise uses a fast multi-scale Pillow contrast/edge/saturation scan to detect plates,
+       painted text strips (phone numbers & owner names), and logo emblems, blurring them cleanly.
+    """
+    from PIL import Image, ImageFilter
+
+    w, h = img.size
+    if w < 120 or h < 120:
+        return img
+
+    boxes: list[tuple[int, int, int, int]] = []
+
+    # ── Path A: OpenCV plate, decal & stenciled text detection (if installed) ──
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+
+        rgb = np.array(img)
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+
+        # Try Haar cascade if bundled with cv2
+        cascade_path = getattr(cv2.data, "haarcascades", "") + "haarcascade_russian_plate_number.xml"
+        try:
+            plate_cascade = cv2.CascadeClassifier(cascade_path)
+            if not plate_cascade.empty():
+                detected = plate_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(40, 14))
+                for (x, y, bw, bh) in detected:
+                    boxes.append((int(x), int(y), int(x + bw), int(y + bh)))
+        except Exception:
+            pass
+
+        # Morphological horizontal gradient detector for plates, phone numbers, owner names & logos
+        rect_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, w // 40), max(4, h // 90)))
+        grad_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        grad_x = np.absolute(grad_x)
+        max_val = grad_x.max() or 1.0
+        grad_x = (255 * (grad_x / max_val)).astype("uint8")
+        grad_x = cv2.GaussianBlur(grad_x, (5, 5), 0)
+        grad_x = cv2.morphologyEx(grad_x, cv2.MORPH_CLOSE, rect_kernel)
+        _, thresh = cv2.threshold(grad_x, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        thresh = cv2.erode(thresh, None, iterations=1)
+        thresh = cv2.dilate(thresh, None, iterations=2)
+
+        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in contours:
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            if bh <= 0:
+                continue
+            aspect = bw / float(bh)
+            rel_w = bw / float(w)
+            rel_h = bh / float(h)
+            roi = gray[y:y + bh, x:x + bw]
+            mean_luma = float(roi.mean()) if roi.size else 0.0
+            std_luma = float(roi.std()) if roi.size else 0.0
+            # Plates, painted phone numbers & owner name banners (wide horizontal lettering)
+            if 2.0 <= aspect <= 8.5 and 0.04 <= rel_w <= 0.42 and 0.015 <= rel_h <= 0.14:
+                if (mean_luma > 95.0 and std_luma > 32.0) or std_luma > 42.0:
+                    boxes.append((x, y, x + bw, y + bh))
+            # Compact company logo / emblem decals
+            elif 0.7 <= aspect < 2.0 and 0.04 <= rel_w <= 0.20 and 0.04 <= rel_h <= 0.18:
+                if std_luma > 46.0:
+                    boxes.append((x, y, x + bw, y + bh))
+    except ImportError:
+        # ── Path B: Pure Pillow multi-band detector (plates, phone numbers, owner names, logos) ──
+        small_w = min(260, w)
+        small_h = max(60, int(h * (small_w / float(w))))
+        scale_x = w / float(small_w)
+        scale_y = h / float(small_h)
+
+        rgb_small = img.convert("RGB").resize((small_w, small_h))
+        gray_small = rgb_small.convert("L")
+        px = gray_small.load()
+        rgb_px = rgb_small.load()
+
+        # Pass 1: Horizontal strips for license plates, painted phone numbers & owner names
+        win_w = max(24, small_w // 7)
+        win_h = max(8, small_h // 16)
+        step_x = max(7, win_w // 2)
+        step_y = max(4, win_h // 2)
+
+        for y0 in range(int(small_h * 0.12), small_h - win_h, step_y):
+            for x0 in range(0, small_w - win_w, step_x):
+                edge_sum = 0
+                luma_sum = 0
+                min_luma = 255
+                max_luma = 0
+                count = win_w * win_h
+                for yy in range(y0, y0 + win_h):
+                    prev = px[x0, yy]
+                    for xx in range(x0 + 1, x0 + win_w):
+                        cur = px[xx, yy]
+                        luma_sum += cur
+                        if cur < min_luma:
+                            min_luma = cur
+                        if cur > max_luma:
+                            max_luma = cur
+                        if abs(cur - prev) > 26:
+                            edge_sum += 1
+                        prev = cur
+                mean_luma = luma_sum / float(count)
+                edge_density = edge_sum / float(count)
+                luma_spread = max_luma - min_luma
+                if (mean_luma > 120.0 and 0.14 <= edge_density <= 0.50) or (
+                    luma_spread >= 115 and 0.15 <= edge_density <= 0.52
+                ):
+                    boxes.append((
+                        int(x0 * scale_x),
+                        int(y0 * scale_y),
+                        int((x0 + win_w) * scale_x),
+                        int((y0 + win_h) * scale_y),
+                    ))
+
+        # Pass 2: Compact square/emblem windows for painted company logos & decals
+        logo_w = max(18, small_w // 10)
+        logo_h = max(14, small_h // 9)
+        for y0 in range(int(small_h * 0.15), int(small_h * 0.85) - logo_h, max(6, logo_h // 2)):
+            for x0 in range(0, small_w - logo_w, max(8, logo_w // 2)):
+                edge_sum = 0
+                sat_count = 0
+                min_luma = 255
+                max_luma = 0
+                l_count = logo_w * logo_h
+                for yy in range(y0, y0 + logo_h):
+                    prev = px[x0, yy]
+                    for xx in range(x0 + 1, x0 + logo_w):
+                        cur = px[xx, yy]
+                        if cur < min_luma:
+                            min_luma = cur
+                        if cur > max_luma:
+                            max_luma = cur
+                        if abs(cur - prev) > 28:
+                            edge_sum += 1
+                        r, g, b = rgb_px[xx, yy]
+                        if max(r, g, b) - min(r, g, b) > 55:
+                            sat_count += 1
+                        prev = cur
+                edge_density = edge_sum / float(l_count)
+                if (max_luma - min_luma) >= 130 and sat_count >= int(l_count * 0.20) and 0.18 <= edge_density <= 0.45:
+                    boxes.append((
+                        int(x0 * scale_x),
+                        int(y0 * scale_y),
+                        int((x0 + logo_w) * scale_x),
+                        int((y0 + logo_h) * scale_y),
+                    ))
+
+    if not boxes:
+        return img
+
+    merged_boxes = _merge_boxes(boxes)
+
+    # Apply Gaussian blur to detected bounding boxes (padded slightly, capped at 10 merged regions)
+    blurred_img = img.copy()
+    for (x1, y1, x2, y2) in merged_boxes[:10]:
+        pad_x = max(4, int((x2 - x1) * 0.08))
+        pad_y = max(4, int((y2 - y1) * 0.12))
+        bx1 = max(0, x1 - pad_x)
+        by1 = max(0, y1 - pad_y)
+        bx2 = min(w, x2 + pad_x)
+        by2 = min(h, y2 + pad_y)
+        if bx2 > bx1 + 8 and by2 > by1 + 4:
+            region = blurred_img.crop((bx1, by1, bx2, by2))
+            radius = max(12, min(30, int(min(bx2 - bx1, by2 - by1) * 0.38)))
+            region = region.filter(ImageFilter.GaussianBlur(radius=radius))
+            blurred_img.paste(region, (bx1, by1))
+
+    return blurred_img
+
+
 def process_and_watermark_image(
     content: bytes,
     orig_ext: str = "jpg",
     orig_content_type: str = "image/jpeg",
 ) -> tuple[bytes, str, str]:
     """
-    Applies image optimization, anti-leak watermarking, and plate sanitization.
+    Applies image optimization, automated plate/logo blurring, and InfraQuip watermarking.
     If processing fails, returns the validated original content with its original extension and MIME type.
     """
     try:
@@ -104,6 +296,9 @@ def process_and_watermark_image(
         max_dim = 1920
         if max(img.width, img.height) > max_dim:
             img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+
+        # Auto-detect & blur license plate / text strip regions
+        img = _auto_blur_sensitive_regions(img)
 
         w, h = img.size
         badge_w, badge_h = 160, 32
@@ -275,3 +470,62 @@ def delete_storage_file(storage_path: str) -> None:
     except Exception as e:
         import logging
         logging.getLogger(__name__).error(f"Storage delete failed for {storage_path}: {e}")
+
+
+async def upload_machine_document(
+    file: UploadFile,
+    vendor_id: str,
+    machine_id: str,
+    doc_type: str = "ownership",
+) -> tuple[str, str, str]:
+    """
+    Upload private ownership / verification document (PDF, JPEG, PNG, WebP)
+    to `PRIVATE_VERIFICATION_BUCKET` for admin-only review.
+    Returns (storage_path, signed_url, original_filename).
+    """
+    raw_content = await file.read()
+    if not raw_content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded document is empty.")
+    if len(raw_content) > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Document size exceeds maximum allowed limit of 10MB.",
+        )
+
+    is_pdf = raw_content.startswith(b"%PDF-")
+    if is_pdf:
+        safe_ext, safe_content_type = "pdf", "application/pdf"
+    else:
+        safe_ext, safe_content_type = validate_and_inspect_image(raw_content)
+
+    supabase = _get_client()
+    clean_vendor_id = str(uuid.UUID(str(vendor_id)))
+    clean_machine_id = str(uuid.UUID(str(machine_id)))
+    clean_doc_type = "".join(c for c in (doc_type or "ownership") if c.isalnum() or c == "_")[:30] or "ownership"
+    file_name = f"{clean_doc_type}_{uuid.uuid4()}.{safe_ext}"
+    storage_path = f"ownership_docs/{clean_vendor_id}/{clean_machine_id}/{file_name}"
+
+    try:
+        supabase.storage.from_(PRIVATE_VERIFICATION_BUCKET).upload(
+            path=storage_path,
+            file=raw_content,
+            file_options={"content-type": safe_content_type, "upsert": "false"},
+        )
+    except Exception as e:
+        if "Bucket not found" in str(e) or "NoSuchBucket" in str(e):
+            _ensure_bucket(supabase, PRIVATE_VERIFICATION_BUCKET, is_public=False)
+            supabase.storage.from_(PRIVATE_VERIFICATION_BUCKET).upload(
+                path=storage_path,
+                file=raw_content,
+                file_options={"content-type": safe_content_type, "upsert": "false"},
+            )
+        else:
+            logger.error(f"Storage upload error for machine document {storage_path}: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to store document. Please try again.",
+            )
+
+    signed_url = get_signed_url(storage_path, expires_in=3600, bucket_name=PRIVATE_VERIFICATION_BUCKET) or ""
+    orig_name = (file.filename or file_name)[:250]
+    return storage_path, signed_url, orig_name

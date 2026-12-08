@@ -4,11 +4,12 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import Image from "next/image";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  X, Star, Loader2, ImagePlus, AlertCircle
+  X, Star, Loader2, ImagePlus, AlertCircle, EyeOff
 } from "lucide-react";
 import imageCompression from "browser-image-compression";
 import { cn, formatFileSize } from "@/lib/utils";
 import apiClient from "@/lib/api/client";
+import { ImageBlurModal } from "./ImageBlurModal";
 
 interface UploadedImage {
   id: string;
@@ -57,7 +58,9 @@ export function ImageUploader({ machineId, existingImages, onImagesChange }: Ima
   const [images, setImages] = useState<UploadedImage[]>(() => dedupeImages(existingImages));
   const [previews, setPreviews] = useState<PreviewFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const [blurTargetFile, setBlurTargetFile] = useState<File | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const blurInputRef = useRef<HTMLInputElement>(null);
 
   // Safely sync with existingImages only if image IDs or count change
   const existingImagesKey = existingImages?.map((img) => `${img.id}-${img.is_primary}`).join(",") || "";
@@ -190,8 +193,19 @@ export function ImageUploader({ machineId, existingImages, onImagesChange }: Ima
               {isDragging ? "Drop images here" : "Drag & drop or click to upload"}
             </p>
             <p className="text-xs text-muted-foreground mt-1">
-              JPG, PNG, WebP · Max 10 photos · Auto-compressed to WebP
+              JPG, PNG, WebP · Max 10 photos · Auto-blurs plates, phone numbers, logos &amp; owner names
             </p>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                blurInputRef.current?.click();
+              }}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+            >
+              <EyeOff className="h-3.5 w-3.5 text-primary" />
+              Mask / Blur Plate, Phone, Logo or Owner Name
+            </button>
           </div>
           <input
             ref={inputRef}
@@ -205,8 +219,30 @@ export function ImageUploader({ machineId, existingImages, onImagesChange }: Ima
               e.target.value = ""; // Reset so same file can be re-selected
             }}
           />
+          <input
+            ref={blurInputRef}
+            type="file"
+            accept={ALLOWED_TYPES.join(",")}
+            className="hidden"
+            onChange={(e) => {
+              const selected = e.target.files?.[0];
+              if (selected) {
+                setBlurTargetFile(selected);
+              }
+              e.target.value = "";
+            }}
+          />
         </div>
       )}
+
+      <ImageBlurModal
+        file={blurTargetFile}
+        open={Boolean(blurTargetFile)}
+        onClose={() => setBlurTargetFile(null)}
+        onConfirm={async (maskedFile) => {
+          await processFiles([maskedFile]);
+        }}
+      />
 
       {/* Image grid */}
       {(images.length > 0 || previews.length > 0) && (

@@ -46,6 +46,16 @@ interface AdminMachineItem {
   created_at: string;
   primary_image?: string | null;
   category_name?: string | null;
+  is_rto_registered?: boolean;
+  registration_number?: string | null;
+  chassis_number?: string | null;
+  machine_serial_no?: string | null;
+  serial_plate_photo_url?: string | null;
+  is_duplicate_flag?: boolean;
+  duplicate_of_machine_id?: string | null;
+  ownership_docs_requested?: boolean;
+  ownership_docs_note?: string | null;
+  ownership_documents?: Array<{ id: string; doc_type: string; original_filename?: string; url?: string }>;
 }
 
 interface ApiResponse {
@@ -296,6 +306,11 @@ export default function AdminMachinesPage() {
                         )}
                       >
                         {machine.status}
+                      </span>
+                    )}
+                    {machine.is_duplicate_flag && (
+                      <span className="rounded-full bg-destructive/15 text-destructive border border-destructive/30 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+                        Duplicate Entry
                       </span>
                     )}
                   </div>
@@ -565,8 +580,62 @@ export default function AdminMachinesPage() {
                           </p>
                         </>
                       )}
+                      <p className="text-muted-foreground">Registration / ID:</p>
+                      <p className="font-mono font-semibold">
+                        {previewMachine.is_rto_registered
+                          ? (previewMachine.registration_number || "RTO Registered")
+                          : (previewMachine.machine_serial_no || "Off-Road")}
+                      </p>
+                      {previewMachine.chassis_number && (
+                        <>
+                          <p className="text-muted-foreground">Chassis / VIN:</p>
+                          <p className="font-mono font-semibold">{previewMachine.chassis_number}</p>
+                        </>
+                      )}
                     </div>
                   </div>
+
+                  {previewMachine.serial_plate_photo_url && (
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          Private Serial / Registration Plate Photo (Admin Only)
+                        </span>
+                        <a
+                          href={previewMachine.serial_plate_photo_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-primary hover:underline flex items-center gap-0.5"
+                        >
+                          Open <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                      <img
+                        src={previewMachine.serial_plate_photo_url}
+                        alt="Verification Plate Photo"
+                        className="w-full max-h-40 object-contain rounded-lg border border-border bg-black/40"
+                      />
+                    </div>
+                  )}
+
+                  {previewMachine.ownership_documents && previewMachine.ownership_documents.length > 0 && (
+                    <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-1.5">
+                      <p className="text-xs font-semibold text-foreground">Ownership Documents</p>
+                      <div className="flex flex-wrap gap-2">
+                        {previewMachine.ownership_documents.map((doc) => (
+                          <a
+                            key={doc.id}
+                            href={doc.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] text-primary hover:underline"
+                          >
+                            {doc.original_filename || doc.doc_type} <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {previewMachine.rejection_reason && (
                     <div className="rounded-xl border border-destructive/20 bg-destructive/5 p-3 text-xs text-destructive">

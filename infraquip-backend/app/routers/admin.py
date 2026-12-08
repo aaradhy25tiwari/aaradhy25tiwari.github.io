@@ -12,10 +12,10 @@ from sqlalchemy import select, func, case
 from sqlalchemy.orm import selectinload, joinedload
 
 from app.deps import AdminUser, DBSession
-from app.models.machine import Machine, MachineStatus, Category, SubCategory, EquipmentMasterCatalog
+from app.models.machine import Machine, MachineStatus, MachineDocument, Category, SubCategory, EquipmentMasterCatalog
 from app.models.user import User, UserRole, VendorProfile
 from app.models.enquiry import Enquiry
-from app.models.analytics import PlatformAnalytics
+from app.models.analytics import PlatformAnalytics, Notification
 from app.models.subscription import Subscription, SubscriptionStatus
 from app.schemas.admin import (
     ReviewDecisionRequest, ReviewQueueResponse, ReviewQueueItem,
@@ -24,12 +24,15 @@ from app.schemas.admin import (
 from app.services.notification_service import (
     notify_listing_approved,
     notify_listing_rejected,
+    create_notification,
+    NotificationType,
 )
 from app.services.storage_service import get_signed_url
 from app.services.email_service import (
     send_listing_approved_email,
     send_listing_rejected_email,
     send_account_reactivated_email,
+    send_ownership_docs_requested_email,
 )
 from app.core.rate_limiter import limiter, get_authenticated_user_key
 from app.config import settings
@@ -51,6 +54,36 @@ class AdminTempPasswordPayload(BaseModel):
         return v
 
 
+async def _resolve_plate_url(plate_url: Optional[str]) -> Optional[str]:
+    if not plate_url:
+        return None
+    if plate_url.startswith("http"):
+        return plate_url
+    try:
+        return await asyncio.to_thread(get_signed_url, plate_url, 3600)
+    except Exception as e:
+        logger.warning(f"Failed to generate signed URL for serial plate {plate_url}: {e}")
+        return None
+
+
+async def _resolve_machine_docs(docs) -> List[dict]:
+    out = []
+    for d in docs or []:
+        url = await asyncio.to_thread(get_signed_url, d.storage_path, 3600)
+        out.append({
+            "id": str(d.id),
+            "doc_type": d.doc_type,
+            "original_filename": d.original_filename,
+            "url": url,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        })
+    return out
+
+
+class OwnershipDocsRequestPayload(BaseModel):
+    note: Optional[str] = Field(None, max_length=1000)
+
+
 # ── GET /admin/review-queue ────────────────────────────────────
 @router.get("/review-queue", response_model=ReviewQueueResponse)
 @limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
@@ -65,7 +98,12 @@ async def get_review_queue(
     offset = (page - 1) * per_page
     result = await db.execute(
         select(Machine)
-        .options(selectinload(Machine.images), joinedload(Machine.vendor), joinedload(Machine.category))
+        .options(
+            selectinload(Machine.images),
+            selectinload(Machine.documents),
+            joinedload(Machine.vendor),
+            joinedload(Machine.category),
+        )
         .where(Machine.status == MachineStatus.pending)
         .order_by(Machine.created_at.asc())
         .offset(offset).limit(per_page)
@@ -75,18 +113,32 @@ async def get_review_queue(
         select(func.count(Machine.id)).where(Machine.status == MachineStatus.pending)
     )).scalar() or 0
 
-    async def _resolve_plate_url(plate_url: Optional[str]) -> Optional[str]:
-        if not plate_url:
-            return None
-        if plate_url.startswith("http"):
-            return plate_url
-        try:
-            return await asyncio.to_thread(get_signed_url, plate_url, 3600)
-        except Exception as e:
-            logger.warning(f"Failed to generate signed URL for serial plate {plate_url}: {e}")
-            return None
-
     signed_plate_urls = await asyncio.gather(*[_resolve_plate_url(m.serial_plate_photo_url) for m in machines])
+    docs_lists = await asyncio.gather(*[_resolve_machine_docs(m.documents) for m in machines])
+
+    # Load conflicting active machines for duplicate-flagged listings
+    conflict_ids = list({m.duplicate_of_machine_id for m in machines if getattr(m, "duplicate_of_machine_id", None)})
+    conflict_map: Dict[uuid.UUID, dict] = {}
+    if conflict_ids:
+        c_res = await db.execute(
+            select(Machine)
+            .options(joinedload(Machine.vendor), selectinload(Machine.documents))
+            .where(Machine.id.in_(conflict_ids))
+        )
+        for cm in c_res.scalars().all():
+            cm_docs = await _resolve_machine_docs(cm.documents)
+            conflict_map[cm.id] = {
+                "id": str(cm.id),
+                "slug": cm.slug,
+                "title": cm.title,
+                "status": cm.status.value if hasattr(cm.status, "value") else str(cm.status),
+                "vendor_name": cm.vendor.full_name if cm.vendor else "Unknown",
+                "vendor_email": cm.vendor.email if cm.vendor else None,
+                "registration_number": cm.registration_number,
+                "machine_serial_no": cm.machine_serial_no,
+                "chassis_number": cm.chassis_number,
+                "ownership_documents": cm_docs,
+            }
 
     items = [
         ReviewQueueItem(
@@ -96,6 +148,7 @@ async def get_review_queue(
             make=m.make,
             model=m.model,
             vendor_name=m.vendor.full_name if m.vendor else "",
+            vendor_email=m.vendor.email if m.vendor else None,
             city=m.city,
             state=m.state,
             submitted_at=m.created_at,
@@ -113,8 +166,14 @@ async def get_review_queue(
             has_sale_terms=bool(m.sale_term_sheet),
             rental_term_sheet=m.rental_term_sheet,
             sale_term_sheet=m.sale_term_sheet,
+            is_duplicate_flag=getattr(m, "is_duplicate_flag", False) or False,
+            duplicate_of_machine_id=getattr(m, "duplicate_of_machine_id", None),
+            duplicate_conflict=conflict_map.get(m.duplicate_of_machine_id) if getattr(m, "duplicate_of_machine_id", None) else None,
+            ownership_docs_requested=getattr(m, "ownership_docs_requested", False) or False,
+            ownership_docs_note=getattr(m, "ownership_docs_note", None),
+            ownership_documents=docs_out,
         )
-        for m, signed_url in zip(machines, signed_plate_urls)
+        for m, signed_url, docs_out in zip(machines, signed_plate_urls, docs_lists)
     ]
 
     return ReviewQueueResponse(
@@ -124,6 +183,82 @@ async def get_review_queue(
         per_page=per_page,
         total_pages=math.ceil(total / per_page) if total > 0 else 0,
     )
+
+
+# ── POST /admin/review-queue/{listing_id}/request-ownership-docs
+@router.post("/review-queue/{listing_id}/request-ownership-docs")
+@limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
+async def request_ownership_documents(
+    request: Request,
+    listing_id: str,
+    payload: OwnershipDocsRequestPayload,
+    background_tasks: BackgroundTasks,
+    current_user: AdminUser,
+    db: DBSession,
+):
+    """Request ownership verification documents from both conflicting listing parties."""
+    result = await db.execute(
+        select(Machine).options(joinedload(Machine.vendor)).where(Machine.id == uuid.UUID(listing_id))
+    )
+    machine = result.scalar_one_or_none()
+    if not machine:
+        raise HTTPException(status_code=404, detail="Listing not found")
+
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    note_text = (payload.note or "").strip() or (
+        "Please upload RC Book, purchase invoice, or written owner authorization letter to verify equipment ownership."
+    )
+
+    targets = [machine]
+    if machine.duplicate_of_machine_id:
+        conflict_res = await db.execute(
+            select(Machine).options(joinedload(Machine.vendor)).where(Machine.id == machine.duplicate_of_machine_id)
+        )
+        conflict_machine = conflict_res.scalar_one_or_none()
+        if conflict_machine:
+            targets.append(conflict_machine)
+
+    base_origin = settings.effective_frontend_url or (settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000")
+    dashboard_url = f"{base_origin}/dashboard/vendor/listings"
+
+    notified_vendors = []
+    for target in targets:
+        target.ownership_docs_requested = True
+        target.ownership_docs_requested_at = now
+        target.ownership_docs_note = note_text
+
+        ident_str = target.registration_number or target.machine_serial_no or target.chassis_number or target.title
+        if target.vendor_id:
+            try:
+                await create_notification(
+                    db,
+                    user_id=target.vendor_id,
+                    type=NotificationType.system,
+                    title=f"Ownership Proof Required: {target.title}",
+                    body=note_text[:200],
+                    link="/dashboard/vendor/listings",
+                )
+            except Exception as e:
+                logger.warning(f"Failed to notify vendor {target.vendor_id} for ownership docs: {e}")
+
+        if target.vendor and target.vendor.email:
+            background_tasks.add_task(
+                send_ownership_docs_requested_email,
+                target.vendor.email,
+                target.vendor.full_name or "Vendor",
+                target.title,
+                ident_str,
+                note_text,
+                dashboard_url,
+            )
+            notified_vendors.append(target.vendor.email)
+
+    await db.commit()
+    return {
+        "message": f"Ownership document request sent to {len(targets)} party/parties.",
+        "notified_emails": notified_vendors,
+    }
 
 
 # ── POST /admin/review-queue/{listing_id} ─────────────────────
@@ -167,6 +302,7 @@ async def review_listing(
         machine.approved_at = datetime.now(timezone.utc)
         machine.expires_at = datetime.now(timezone.utc) + timedelta(days=getattr(settings, "LISTING_VALIDITY_DAYS", 30))
         machine.rejection_reason = None
+        machine.is_duplicate_flag = False
 
         # In-app notification
         if vendor_id:
@@ -242,6 +378,7 @@ async def get_admin_machines(
         select(Machine)
         .options(
             selectinload(Machine.images),
+            selectinload(Machine.documents),
             joinedload(Machine.vendor),
             joinedload(Machine.category),
         )
@@ -268,8 +405,11 @@ async def get_admin_machines(
     result = await db.execute(stmt.offset(offset).limit(per_page))
     machines = result.scalars().all()
 
+    plate_urls = await asyncio.gather(*[_resolve_plate_url(m.serial_plate_photo_url) for m in machines])
+    docs_lists = await asyncio.gather(*[_resolve_machine_docs(m.documents) for m in machines])
+
     items = []
-    for m in machines:
+    for m, plate_url, docs_out in zip(machines, plate_urls, docs_lists):
         primary_img = next((img for img in m.images if img.is_primary), None)
         if not primary_img and m.images:
             primary_img = m.images[0]
@@ -299,6 +439,16 @@ async def get_admin_machines(
             "created_at": m.created_at.isoformat() if m.created_at else None,
             "primary_image": primary_img.display_url if primary_img else None,
             "category_name": m.category.name if m.category else None,
+            "is_rto_registered": m.is_rto_registered,
+            "registration_number": m.registration_number,
+            "chassis_number": m.chassis_number,
+            "machine_serial_no": m.machine_serial_no,
+            "serial_plate_photo_url": plate_url,
+            "is_duplicate_flag": getattr(m, "is_duplicate_flag", False) or False,
+            "duplicate_of_machine_id": str(m.duplicate_of_machine_id) if getattr(m, "duplicate_of_machine_id", None) else None,
+            "ownership_docs_requested": getattr(m, "ownership_docs_requested", False) or False,
+            "ownership_docs_note": getattr(m, "ownership_docs_note", None),
+            "ownership_documents": docs_out,
         })
 
     return {

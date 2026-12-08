@@ -6,21 +6,34 @@ const PROTECTED_ROUTES = ["/dashboard", "/admin"];
 // Routes only for guests (redirect if already logged in)
 const GUEST_ONLY_ROUTES = ["/login", "/register"];
 
-function isAuthInvalidError(err: unknown): boolean {
+function isApiKeyConfigError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const error = err as { status?: number; code?: string; name?: string; message?: string };
   const message = (error.message || "").toLowerCase();
+  const code = (error.code || error.name || "").toLowerCase();
+  return (
+    message.includes("api key") ||
+    message.includes("invalid api key") ||
+    message.includes("bad jwt") ||
+    code.includes("api_key") ||
+    code.includes("apikey")
+  );
+}
 
+function isAuthInvalidError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
   // Configuration errors (e.g. invalid API key) should never invalidate session cookies
-  if (message.includes("api key") || message.includes("invalid api key")) {
+  if (isApiKeyConfigError(err)) {
     return false;
   }
 
+  const error = err as { status?: number; code?: string; name?: string; message?: string };
   // HTTP 400 or 401 strongly indicates invalid credentials or expired/invalid refresh token
   if (error.status === 400 || error.status === 401) {
     return true;
   }
   const code = (error.code || error.name || "").toLowerCase();
+  const message = (error.message || "").toLowerCase();
   return (
     code.includes("session_not_found") ||
     code.includes("refreshtokennotfound") ||
@@ -53,8 +66,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next({ request });
   }
 
+  // Snapshot initial cookies before any SDK operations to guard against setAll removals on config error
+  const originalRequestCookies = request.cookies.getAll();
+
   let supabaseResponse = NextResponse.next({ request });
   const deletedCookies = new Set<string>();
+  let isConfigError = false;
 
   const clearStaleCookies = () => {
     const allCookies = request.cookies.getAll();
@@ -70,6 +87,14 @@ export async function proxy(request: NextRequest) {
   const createRedirectResponse = (url: URL | string) => {
     const targetUrl = typeof url === "string" ? new URL(url, request.url) : url;
     const redirectResponse = NextResponse.redirect(targetUrl);
+
+    // If an API key configuration error occurred, preserve existing session cookies without removals
+    if (isConfigError) {
+      originalRequestCookies.forEach((cookie) => {
+        redirectResponse.cookies.set(cookie);
+      });
+      return redirectResponse;
+    }
 
     // Apply all cookies from supabaseResponse (including updated session tokens)
     supabaseResponse.cookies.getAll().forEach((cookie) => {
@@ -112,18 +137,29 @@ export async function proxy(request: NextRequest) {
     if (!error && data?.user) {
       user = data.user;
     } else if (error) {
-      // Only clear cookies if the error is a permanent auth invalidation,
-      // keeping valid sessions intact on transient lookup failures (e.g., 5xx or network drops).
-      if (isAuthInvalidError(error)) {
+      if (isApiKeyConfigError(error)) {
+        isConfigError = true;
+      } else if (isAuthInvalidError(error)) {
         clearStaleCookies();
       }
     }
   } catch (authError) {
-    // Only clear stale cookies if confirmed to be an invalid auth error rather than a transient network failure
-    if (isAuthInvalidError(authError)) {
+    if (isApiKeyConfigError(authError)) {
+      isConfigError = true;
+    } else if (isAuthInvalidError(authError)) {
       clearStaleCookies();
     }
     user = null;
+  }
+
+  // If refresh failed with an invalid API key / configuration error, ensure that any
+  // session-cookie removals emitted through setAll or SDK storage cleanup are not committed.
+  if (isConfigError) {
+    originalRequestCookies.forEach(({ name, value }) => {
+      request.cookies.set(name, value);
+    });
+    supabaseResponse = NextResponse.next({ request });
+    deletedCookies.clear();
   }
 
   const path = request.nextUrl.pathname;

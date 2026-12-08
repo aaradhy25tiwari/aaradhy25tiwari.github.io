@@ -509,6 +509,92 @@ def send_enquiry_received_email(
     _send(vendor_email, subject, html)
 
 
+def send_enquiry_reply_email(
+    recipient_email: str,
+    recipient_name: str,
+    sender_name: str,
+    machine_title: str,
+    message_preview: str,
+    dashboard_url: str,
+    enquiry_number: Optional[str] = None,
+) -> None:
+    import html as html_lib
+    safe_recipient = html_lib.escape(recipient_name or "Customer")
+    safe_sender = html_lib.escape(sender_name or "Vendor")
+    safe_title = html_lib.escape(machine_title or "Equipment")
+    safe_preview = html_lib.escape((message_preview or "")[:300])
+    safe_enq = html_lib.escape(enquiry_number) if enquiry_number else None
+    enq_ref_html = (
+        f'<p style="color: #6b7280; font-size: 13px; margin: 4px 0 16px;">Enquiry Reference: <strong style="color: #111827;">{safe_enq}</strong></p>'
+        if safe_enq
+        else ""
+    )
+    subject = f"New Response [{enquiry_number}]: {machine_title}" if enquiry_number else f"New Response: {machine_title}"
+    body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 40px 20px; color: #1f2937;">
+      <div style="text-align: center; margin-bottom: 32px;">
+        <h1 style="color: #f59e0b; font-size: 28px; margin: 0; font-weight: 800;">InfraQuip</h1>
+      </div>
+      <h2 style="color: #111827; font-size: 20px; font-weight: 700;">💬 New Reply on Your Enquiry</h2>
+      <p style="color: #4b5563; line-height: 1.6; font-size: 15px;">
+        Hi {safe_recipient}, <strong>{safe_sender}</strong> has responded regarding <strong>"{safe_title}"</strong>.
+      </p>
+      {enq_ref_html}
+      <div style="background: #f9fafb; border-left: 4px solid #f59e0b; padding: 12px 16px; border-radius: 6px; margin: 16px 0; color: #374151; font-size: 14px;">
+        "{safe_preview}"
+      </div>
+      <div style="text-align: center; margin: 28px 0;">
+        <a href="{html_lib.escape(dashboard_url)}"
+           style="display: inline-block; background: #f59e0b; color: #111827; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 15px;">
+          View Thread &amp; Respond
+        </a>
+      </div>
+      {EMAIL_FOOTER}
+    </div>
+    """
+    _send(recipient_email, subject, body)
+
+
+def send_ownership_docs_requested_email(
+    vendor_email: str,
+    vendor_name: str,
+    machine_title: str,
+    identifier: str,
+    note: Optional[str],
+    dashboard_url: str,
+) -> None:
+    import html as html_lib
+    safe_name = html_lib.escape(vendor_name or "Partner")
+    safe_title = html_lib.escape(machine_title or "Equipment Listing")
+    safe_ident = html_lib.escape(identifier or "N/A")
+    safe_note = html_lib.escape(note or "Please upload official ownership proof (RC Book, Purchase Invoice, or written owner authorization) in your Vendor Dashboard.")
+    body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 40px 20px; color: #1f2937;">
+      <div style="text-align: center; margin-bottom: 32px;">
+        <h1 style="color: #f59e0b; font-size: 28px; margin: 0; font-weight: 800;">InfraQuip</h1>
+      </div>
+      <h2 style="color: #b45309; font-size: 20px; font-weight: 700;">⚠️ Ownership Verification Required</h2>
+      <p style="color: #4b5563; line-height: 1.6; font-size: 15px;">
+        Hi {safe_name}, our compliance team noticed a duplicate equipment listing matching identifier <strong>{safe_ident}</strong> for <strong>"{safe_title}"</strong>.
+      </p>
+      <div style="background: #fffbeb; border: 1px solid #fcd34d; padding: 14px 16px; border-radius: 8px; margin: 16px 0; color: #92400e; font-size: 14px;">
+        <strong>Admin Request:</strong> {safe_note}
+      </div>
+      <p style="color: #4b5563; line-height: 1.6; font-size: 14px;">
+        To keep listings exclusive to true equipment owners or explicitly authorized brokers, please upload your ownership document / written consent so our team can approve your listing.
+      </p>
+      <div style="text-align: center; margin: 28px 0;">
+        <a href="{html_lib.escape(dashboard_url)}"
+           style="display: inline-block; background: #f59e0b; color: #111827; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 15px;">
+          Upload Ownership Documents
+        </a>
+      </div>
+      {EMAIL_FOOTER}
+    </div>
+    """
+    _send(vendor_email, f"Action Required: Ownership Proof for {machine_title}", body)
+
+
 def send_payment_receipt_email(
     email: str, name: str, plan_name: str, amount: float, period_end: str
 ) -> None:

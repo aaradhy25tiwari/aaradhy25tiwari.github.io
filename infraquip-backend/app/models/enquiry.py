@@ -7,7 +7,7 @@ from sqlalchemy import (
     Boolean, Column, Date, DateTime, Enum, ForeignKey,
     Integer, String, Text, func, Index
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -46,6 +46,7 @@ class Enquiry(Base):
     # ── Status & Tracking ─────────────────────────────────────
     status = Column(Enum(EnquiryStatus), default=EnquiryStatus.pending, nullable=False)
     is_read_by_vendor = Column(Boolean, default=False)
+    negotiation_offers = Column(JSONB(none_as_null=True), nullable=True)
 
     # ── Timestamps ────────────────────────────────────────────
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

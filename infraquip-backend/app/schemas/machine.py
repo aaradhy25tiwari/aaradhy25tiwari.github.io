@@ -61,6 +61,9 @@ class RentalTermSheet(BaseModel):
     operator_food: Literal[
         "customer_provides", "vendor_provided", "not_applicable"
     ] = "customer_provides"
+    maintenance_scope: Literal[
+        "vendor_scope", "client_scope", "shared_routine_client_major_vendor"
+    ] = "vendor_scope"
     maintenance_sla_hours: int = Field(default=24, ge=1, le=168)
     security_deposit_months: Optional[float] = Field(default=1.0, ge=0, le=24)
     advance_rent_months: Optional[float] = Field(default=1.0, ge=0, le=24)
@@ -268,6 +271,9 @@ class MachineListItemResponse(BaseModel):
     fuel_included: Optional[bool] = None
     operators_included: Optional[bool] = None
     has_custom_terms: bool = False
+    is_duplicate_flag: bool = False
+    ownership_docs_requested: bool = False
+    ownership_docs_note: Optional[str] = None
     model_config = {"from_attributes": True}
 
 
@@ -328,6 +334,10 @@ class MachineDetailResponse(BaseModel):
     sale_term_sheet: Optional[SaleTermSheet] = None
     has_custom_terms: bool = False
     is_term_sheet_locked: bool = False
+    is_duplicate_flag: bool = False
+    duplicate_of_machine_id: Optional[UUID] = None
+    ownership_docs_requested: bool = False
+    ownership_docs_note: Optional[str] = None
     model_config = {"from_attributes": True}
 
 

@@ -9,13 +9,15 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, status, Request
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 
 from app.deps import AdminUser, DBSession
 from app.models.account_request import AccountRequest, AccountRequestStatus
-from app.models.user import User, UserRole, VendorProfile, CustomerProfile, BrokerProfile
+from app.models.user import User, Company, UserRole, VendorProfile, CustomerProfile, BrokerProfile
 from app.models.subscription import Subscription, SubscriptionPlan
 from app.config import settings
+from app.services.gst_service import extract_gstin_and_pan, fetch_gst_details, normalize_identifier
+from app.services.notification_service import create_notification, NotificationType
 from app.services.email_service import (
     send_account_request_received_email,
     send_account_approved_email,
@@ -24,7 +26,7 @@ from app.services.email_service import (
     send_account_request_pending_reminder_email,
 )
 from app.core.rate_limiter import limiter, check_auth_rate_limit, get_authenticated_user_key
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 router = APIRouter()
 
@@ -46,6 +48,17 @@ class AccountRequestCreate(BaseModel):
     city: str | None = Field(None, min_length=2, max_length=100)
     gstin_pan: str | None = Field(None, max_length=30)
     message: str | None = Field(None, max_length=1000)
+
+    @field_validator("gstin_pan", mode="before")
+    @classmethod
+    def validate_gstin_pan_format(cls, v: Any) -> Optional[str]:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        cleaned = normalize_identifier(str(v))
+        if not cleaned:
+            return None
+        gstin, pan = extract_gstin_and_pan(cleaned)
+        return gstin or pan
 
 
 class RejectPayload(BaseModel):
@@ -101,6 +114,7 @@ class AccountRequestOut(BaseModel):
     message: str | None
     status: str
     rejection_reason: str | None
+    company_exists: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -150,6 +164,113 @@ def _gen_temp_password(length: int = 12) -> str:
 def get_supabase():
     from supabase import create_client
     return create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+
+
+async def _check_gstin_pan_exists_in_db(db: DBSession, gstin: Optional[str], pan: Optional[str], exclude_req_id=None) -> bool:
+    """Return True if any existing Company, Profile, or active/pending AccountRequest matches GSTIN or PAN."""
+    if not gstin and not pan:
+        return False
+
+    conds_company = []
+    if gstin:
+        conds_company.append(Company.gstin == gstin)
+    if pan:
+        conds_company.append(Company.pan == pan)
+    if conds_company:
+        res = await db.execute(select(Company.id).where(or_(*conds_company)).limit(1))
+        if res.scalar_one_or_none():
+            return True
+
+    conds_vp = []
+    if gstin:
+        conds_vp.append(VendorProfile.gstin == gstin)
+    if pan:
+        conds_vp.append(VendorProfile.pan == pan)
+    if conds_vp:
+        res = await db.execute(select(VendorProfile.id).where(or_(*conds_vp)).limit(1))
+        if res.scalar_one_or_none():
+            return True
+
+    conds_bp = []
+    if gstin:
+        conds_bp.append(BrokerProfile.gstin == gstin)
+    if pan:
+        conds_bp.append(BrokerProfile.pan == pan)
+    if conds_bp:
+        res = await db.execute(select(BrokerProfile.id).where(or_(*conds_bp)).limit(1))
+        if res.scalar_one_or_none():
+            return True
+
+    req_conds = []
+    if gstin:
+        req_conds.append(func.upper(AccountRequest.gstin_pan) == gstin)
+    if pan:
+        req_conds.append(func.upper(AccountRequest.gstin_pan) == pan)
+        req_conds.append(func.upper(AccountRequest.gstin_pan).like(f"__{pan}___"))
+    if req_conds:
+        stmt = select(AccountRequest.id).where(
+            AccountRequest.status.in_([AccountRequestStatus.approved, AccountRequestStatus.pending]),
+            or_(*req_conds),
+        )
+        if exclude_req_id is not None:
+            stmt = stmt.where(AccountRequest.id != exclude_req_id)
+        res = await db.execute(stmt.limit(1))
+        if res.scalar_one_or_none():
+            return True
+
+    return False
+
+
+# ── GET /account-requests/check-company  (PUBLIC — rate-limited) ──
+@router.get("/check-company")
+@limiter.limit("30/minute")
+async def check_company_exists(
+    request: Request,
+    db: DBSession,
+    gstin_pan: str = Query(..., min_length=10, max_length=30),
+):
+    """Check whether a company with this GSTIN/PAN already has registered/pending users."""
+    cleaned = normalize_identifier(gstin_pan)
+    if not cleaned:
+        return {"valid": False, "exists": False, "message": None}
+
+    try:
+        gstin, pan = extract_gstin_and_pan(cleaned)
+    except ValueError:
+        return {"valid": False, "exists": False, "message": None}
+
+    exists = await _check_gstin_pan_exists_in_db(db, gstin, pan)
+    return {
+        "valid": True,
+        "exists": exists,
+        "message": (
+            "Users are already registered from this company; you will be added as an additional user"
+            if exists
+            else None
+        ),
+    }
+
+
+# ── GET /account-requests/admin/verify-gst/{gstin} ─────────────
+@router.get("/admin/verify-gst/{gstin}")
+@limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
+async def admin_verify_gst(
+    request: Request,
+    gstin: str,
+    admin: AdminUser,
+):
+    """On-demand GST portal verification lookup triggered by Admin during approval/review."""
+    try:
+        details = await fetch_gst_details(gstin)
+        return details
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except Exception as exc:
+        logger.error(f"GST verification failed for {gstin}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to query GST verification provider. Please try again.",
+        )
 
 
 # ── POST /account-requests  (PUBLIC — no auth required) ────────
@@ -235,21 +356,35 @@ async def list_account_requests(
     results = await db.execute(q.offset((page - 1) * per_page).limit(per_page))
     items = results.scalars().all()
 
+    out_items = []
+    for r in items:
+        company_exists = False
+        if r.gstin_pan:
+            try:
+                g_val, p_val = extract_gstin_and_pan(r.gstin_pan)
+                company_exists = await _check_gstin_pan_exists_in_db(db, g_val, p_val, exclude_req_id=r.id)
+            except ValueError:
+                company_exists = False
+        out_items.append(
+            AccountRequestOut(
+                id=str(r.id),
+                full_name=r.full_name,
+                email=r.email,
+                phone=r.phone,
+                role=r.role,
+                company_name=r.company_name,
+                city=r.city,
+                gstin_pan=r.gstin_pan,
+                message=r.message,
+                status=r.status.value if hasattr(r.status, "value") else r.status,
+                rejection_reason=r.rejection_reason,
+                company_exists=company_exists,
+                created_at=r.created_at,
+            )
+        )
+
     return AccountRequestListResponse(
-        items=[AccountRequestOut(
-            id=str(r.id),
-            full_name=r.full_name,
-            email=r.email,
-            phone=r.phone,
-            role=r.role,
-            company_name=r.company_name,
-            city=r.city,
-            gstin_pan=r.gstin_pan,
-            message=r.message,
-            status=r.status.value if hasattr(r.status, "value") else r.status,
-            rejection_reason=r.rejection_reason,
-            created_at=r.created_at,
-        ) for r in items],
+        items=out_items,
         total=total,
         page=page,
         per_page=per_page,
@@ -319,12 +454,74 @@ async def approve_account_request(
     free_plan = plan_result.scalar_one_or_none()
 
     from datetime import timedelta
+    from sqlalchemy.exc import IntegrityError
     expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+
+    # Extract normalized GSTIN & PAN and group under shared Company entity
+    gstin_val: Optional[str] = None
+    pan_val: Optional[str] = None
+    if req.gstin_pan:
+        try:
+            gstin_val, pan_val = extract_gstin_and_pan(req.gstin_pan)
+        except ValueError:
+            cleaned_tax = normalize_identifier(req.gstin_pan)
+            if cleaned_tax and len(cleaned_tax) == 15:
+                gstin_val = cleaned_tax
+                pan_val = cleaned_tax[2:12]
+            elif cleaned_tax and len(cleaned_tax) == 10:
+                pan_val = cleaned_tax
+
+    company_id = None
+    is_company_primary = True
+    company_approved = True
+    primary_company_user = None
+    if gstin_val or pan_val:
+        comp_conds = []
+        if gstin_val:
+            comp_conds.append(Company.gstin == gstin_val)
+        if pan_val:
+            comp_conds.append(Company.pan == pan_val)
+        comp_res = await db.execute(select(Company).where(or_(*comp_conds)).limit(1))
+        company = comp_res.scalar_one_or_none()
+        if not company:
+            try:
+                async with db.begin_nested():
+                    company = Company(
+                        id=uuid.uuid4(),
+                        name=req.company_name or req.full_name,
+                        gstin=gstin_val,
+                        pan=pan_val,
+                        city=req.city,
+                    )
+                    db.add(company)
+                    await db.flush()
+            except IntegrityError:
+                comp_res = await db.execute(select(Company).where(or_(*comp_conds)).limit(1))
+                company = comp_res.scalar_one_or_none()
+        if company:
+            company_id = company.id
+            if gstin_val and not company.gstin:
+                company.gstin = gstin_val
+            if pan_val and not company.pan:
+                company.pan = pan_val
+            primary_res = await db.execute(
+                select(User)
+                .where(User.company_id == company.id, User.is_company_primary == True)
+                .order_by(User.created_at.asc())
+                .limit(1)
+            )
+            primary_company_user = primary_res.scalar_one_or_none()
+            if primary_company_user is not None:
+                is_company_primary = False
+                company_approved = False
 
     # Create app User row
     user = User(
         id=uuid.uuid4(),
         auth_uid=uuid.UUID(str(auth_uid)),
+        company_id=company_id,
+        is_company_primary=is_company_primary,
+        company_approved=company_approved,
         email=req.email,
         full_name=req.full_name,
         phone=req.phone,
@@ -337,14 +534,27 @@ async def approve_account_request(
     db.add(user)
     await db.flush()
 
+    if primary_company_user is not None:
+        try:
+            await create_notification(
+                db,
+                user_id=primary_company_user.id,
+                type=NotificationType.system,
+                title=f"Team Approval Needed: {req.full_name}",
+                body=f"{req.full_name} ({req.email}) registered under your company GSTIN and needs your approval to post or edit listings.",
+                link="/dashboard/vendor/listings",
+            )
+        except Exception:
+            pass
+
     # Role-specific profile
     if role_enum == UserRole.vendor:
         profile = VendorProfile(
             user_id=user.id,
             company_name=req.company_name or req.full_name,
             city=req.city,
-            gstin=req.gstin_pan if req.gstin_pan and len(req.gstin_pan) == 15 else None,
-            pan=req.gstin_pan if req.gstin_pan and len(req.gstin_pan) == 10 else None,
+            gstin=gstin_val,
+            pan=pan_val,
         )
         db.add(profile)
     elif role_enum == UserRole.broker:
@@ -352,8 +562,8 @@ async def approve_account_request(
             user_id=user.id,
             company_name=req.company_name,
             city=req.city,
-            gstin=req.gstin_pan if req.gstin_pan and len(req.gstin_pan) == 15 else None,
-            pan=req.gstin_pan if req.gstin_pan and len(req.gstin_pan) == 10 else None,
+            gstin=gstin_val,
+            pan=pan_val,
             description=req.message,
         )
         db.add(profile)

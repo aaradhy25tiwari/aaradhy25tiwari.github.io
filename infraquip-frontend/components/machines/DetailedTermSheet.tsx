@@ -192,9 +192,16 @@ export function DetailedTermSheet({
                 <Wrench className="h-4 w-4 text-primary" /> Maintenance & SLA
               </div>
               <p className="text-sm font-bold text-foreground">
+                {rentalTerms.maintenance_scope === "client_scope"
+                  ? "Client's Scope (Routine & Consumables)"
+                  : rentalTerms.maintenance_scope === "shared_routine_client_major_vendor"
+                  ? "Shared (Client Consumables, Vendor Major)"
+                  : "Vendor's Scope (Included in Rate)"}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
                 {rentalTerms.maintenance_sla_hours != null
-                  ? `${rentalTerms.maintenance_sla_hours}-Hour Repair SLA`
-                  : "Not specified"}
+                  ? `Breakdown SLA: ${rentalTerms.maintenance_sla_hours} Hours`
+                  : "Breakdown SLA: Standard"}
               </p>
             </div>
           </div>

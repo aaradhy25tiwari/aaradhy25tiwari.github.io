@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     # ── Google Maps ───────────────────────────────────────────────
     GOOGLE_MAPS_API_KEY: str = ""
 
+    # ── GST Verification API (Provisioning / Sandbox) ─────────────
+    GSTIN_API_PROVIDER: str = "sandbox"  # "sandbox" | "gstinapi" | "sandbox_co"
+    GSTIN_API_KEY: str = ""
+    GSTIN_API_SECRET: str = ""
+    GSTIN_API_BASE_URL: str = ""
+
     # ── CORS ─────────────────────────────────────────────────────
     ALLOWED_ORIGINS: str = "http://localhost:3000"
 

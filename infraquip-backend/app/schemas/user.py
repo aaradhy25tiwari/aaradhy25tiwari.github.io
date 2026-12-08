@@ -106,6 +106,9 @@ class UserResponse(BaseModel):
     full_name: str
     avatar_url: Optional[str] = None
     role: UserRole
+    company_id: Optional[UUID] = None
+    is_company_primary: bool = True
+    company_approved: bool = True
     is_verified: bool
     is_banned: bool
     must_change_password: bool = False
@@ -132,6 +135,30 @@ class UpdateVendorProfileRequest(BaseModel):
     city: Optional[str] = Field(None, max_length=100)
     state: Optional[str] = Field(None, max_length=100)
 
+    @field_validator("gstin", mode="before")
+    @classmethod
+    def check_vendor_gstin(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not str(v).strip():
+            return None
+        from app.services.gst_service import validate_gstin, normalize_identifier
+        cleaned = normalize_identifier(str(v))
+        ok, err = validate_gstin(cleaned or "")
+        if not ok:
+            raise ValueError(err or "Invalid GSTIN format.")
+        return cleaned
+
+    @field_validator("pan", mode="before")
+    @classmethod
+    def check_vendor_pan(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not str(v).strip():
+            return None
+        from app.services.gst_service import validate_pan, normalize_identifier
+        cleaned = normalize_identifier(str(v))
+        ok, err = validate_pan(cleaned or "")
+        if not ok:
+            raise ValueError(err or "Invalid PAN format.")
+        return cleaned
+
 
 class UpdateCustomerProfileRequest(BaseModel):
     company_name: Optional[str] = Field(None, max_length=300)
@@ -147,6 +174,30 @@ class UpdateBrokerProfileRequest(BaseModel):
     city: Optional[str] = Field(None, max_length=100)
     state: Optional[str] = Field(None, max_length=100)
     description: Optional[str] = Field(None, max_length=2000)
+
+    @field_validator("gstin", mode="before")
+    @classmethod
+    def check_broker_gstin(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not str(v).strip():
+            return None
+        from app.services.gst_service import validate_gstin, normalize_identifier
+        cleaned = normalize_identifier(str(v))
+        ok, err = validate_gstin(cleaned or "")
+        if not ok:
+            raise ValueError(err or "Invalid GSTIN format.")
+        return cleaned
+
+    @field_validator("pan", mode="before")
+    @classmethod
+    def check_broker_pan(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not str(v).strip():
+            return None
+        from app.services.gst_service import validate_pan, normalize_identifier
+        cleaned = normalize_identifier(str(v))
+        ok, err = validate_pan(cleaned or "")
+        if not ok:
+            raise ValueError(err or "Invalid PAN format.")
+        return cleaned
 
 
 class UpdateUserPreferencesRequest(BaseModel):

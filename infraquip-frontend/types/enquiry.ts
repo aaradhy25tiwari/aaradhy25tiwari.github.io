@@ -18,6 +18,32 @@ export interface EnquiryMessage {
   created_at: string;
 }
 
+export interface ListedRatesSummary {
+  rental_price_hourly?: number | null;
+  rental_price_daily?: number | null;
+  rental_price_weekly?: number | null;
+  rental_price_monthly?: number | null;
+  purchase_price?: number | null;
+  contact_for_price?: boolean;
+  is_negotiable?: boolean;
+  rental_term_sheet?: Record<string, string | boolean | number | null | undefined> | null;
+  sale_term_sheet?: Record<string, string | boolean | number | null | undefined> | null;
+}
+
+export interface CounterOfferItem {
+  id: string;
+  sender_id: string;
+  sender_role: "vendor" | "customer";
+  proposed_rate: number;
+  rate_unit: "hourly" | "daily" | "weekly" | "monthly" | "sale";
+  duration_value?: number | null;
+  duration_unit?: string | null;
+  terms_note?: string | null;
+  status: "pending" | "accepted" | "rejected" | "superseded";
+  created_at: string;
+  responded_at?: string | null;
+}
+
 export interface Enquiry {
   id: string;
   enquiry_number?: string;
@@ -38,6 +64,8 @@ export interface Enquiry {
   machine_title?: string;
   machine_slug?: string;
   customer_name?: string;
+  listed_rates?: ListedRatesSummary | null;
+  negotiation_offers?: CounterOfferItem[];
   messages: EnquiryMessage[];
   created_at: string;
   updated_at: string;

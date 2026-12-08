@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
@@ -8,11 +8,12 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
   HardHat, Building2, Handshake, CheckCircle, CheckCircle2, Loader2, User,
-  Phone, MapPin, FileText, MessageSquare, Hash
+  Phone, MapPin, FileText, MessageSquare, Hash, Info
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn, scrollToTop } from "@/lib/utils";
 import apiClient from "@/lib/api/client";
+import { validateOptionalGstinOrPan, normalizeTaxId } from "@/lib/validation/gstin";
 
 // ── Schema ────────────────────────────────────────────────────
 const schema = z.object({
@@ -21,7 +22,18 @@ const schema = z.object({
   phone: z.string().min(10, "Enter a valid phone number"),
   company_name: z.string().min(2, "Company / firm name required"),
   city: z.string().min(2, "City is required"),
-  gstin_pan: z.string().optional(),
+  gstin_pan: z
+    .string()
+    .optional()
+    .superRefine((val, ctx) => {
+      const check = validateOptionalGstinOrPan(val);
+      if (!check.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: check.error || "Invalid GSTIN / PAN format.",
+        });
+      }
+    }),
   message: z.string().min(10, "Please describe your requirement (min 10 chars)"),
   agree_terms: z.boolean().refine((val) => val === true, {
     message: "You must agree to the Terms of Service and Privacy Policy",
@@ -61,15 +73,58 @@ export function AccountRequestForm() {
   const isVendorContext = searchParams.get("role") === "vendor" || role === "vendor";
   const [submitted, setSubmitted] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [companyPrompt, setCompanyPrompt] = useState<string | null>(null);
+  const [checkingCompany, setCheckingCompany] = useState(false);
 
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormData>({
+  const { register, handleSubmit, watch, setValue, formState: { errors, isSubmitting } } = useForm<FormData>({
     resolver: zodResolver(schema),
   });
 
+  const watchedTaxId = watch("gstin_pan");
+  useEffect(() => {
+    const cleaned = normalizeTaxId(watchedTaxId);
+    if (!cleaned || (cleaned.length !== 10 && cleaned.length !== 15)) {
+      setCompanyPrompt(null);
+      return;
+    }
+    const validation = validateOptionalGstinOrPan(cleaned);
+    if (!validation.valid) {
+      setCompanyPrompt(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCheckingCompany(true);
+      try {
+        const { data } = await apiClient.get<{ valid: boolean; exists: boolean; message: string | null }>(
+          `/account-requests/check-company?gstin_pan=${encodeURIComponent(cleaned)}`
+        );
+        if (!cancelled) {
+          setCompanyPrompt(data.exists ? (data.message || "Users are already registered from this company; you will be added as an additional user") : null);
+        }
+      } catch {
+        if (!cancelled) setCompanyPrompt(null);
+      } finally {
+        if (!cancelled) setCheckingCompany(false);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [watchedTaxId]);
+
   const onSubmit = async (data: FormData) => {
     setServerError(null);
+    const normalizedTax = normalizeTaxId(data.gstin_pan);
     try {
-      await apiClient.post("/account-requests", { ...data, role });
+      await apiClient.post("/account-requests", {
+        ...data,
+        gstin_pan: normalizedTax || undefined,
+        role,
+      });
       setSubmitted(true);
       scrollToTop();
     } catch (err: unknown) {
@@ -277,17 +332,32 @@ export function AccountRequestForm() {
         <Field
           label="GSTIN / PAN"
           error={errors.gstin_pan?.message}
-          hint="Optional — helps us verify your business faster"
+          hint="Optional — 15-character GSTIN (e.g. 27AAPFU0939F1ZV) or 10-character PAN"
         >
           <div className="relative">
             <Hash className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <input
               type="text"
-              placeholder="27AABCU9603R1ZX or AABCU9603R"
-              {...register("gstin_pan")}
-              className={cn(inputCls(), "pl-10")}
+              maxLength={15}
+              placeholder="27AAPFU0939F1ZV or AAPFU0939F"
+              {...register("gstin_pan", {
+                onChange: (e) => {
+                  const upper = String(e.target.value || "").replace(/\s+/g, "").toUpperCase();
+                  setValue("gstin_pan", upper, { shouldValidate: upper.length === 15 || upper.length === 10 || upper.length === 0 });
+                },
+              })}
+              className={cn(inputCls(errors.gstin_pan?.message), "pl-10 pr-9 font-mono uppercase")}
             />
+            {checkingCompany && (
+              <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground" />
+            )}
           </div>
+          {companyPrompt && !errors.gstin_pan && (
+            <div className="mt-2 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+              <Info className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
+              <span>{companyPrompt}</span>
+            </div>
+          )}
         </Field>
 
         {/* Message */}

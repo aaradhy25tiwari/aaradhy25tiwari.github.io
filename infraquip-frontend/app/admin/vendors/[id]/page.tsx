@@ -122,6 +122,30 @@ export default function AdminVendorDetailPage() {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [machineFilter, setMachineFilter] = useState<string>("all");
   const [actionMessage, setActionMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
+  const [gstInfo, setGstInfo] = useState<{
+    gstin: string;
+    legal_name?: string | null;
+    trade_name?: string | null;
+    status: string;
+    state?: string | null;
+    mode: string;
+    note?: string | null;
+  } | null>(null);
+  const [gstLoading, setGstLoading] = useState(false);
+  const [gstError, setGstError] = useState<string | null>(null);
+
+  const handleVerifyGst = async (gstinVal: string) => {
+    setGstLoading(true);
+    setGstError(null);
+    try {
+      const { data } = await apiClient.get(`/account-requests/admin/verify-gst/${encodeURIComponent(gstinVal.trim())}`);
+      setGstInfo(data);
+    } catch (err: any) {
+      setGstError(err?.response?.data?.detail || err?.message || "Failed to verify GSTIN.");
+    } finally {
+      setGstLoading(false);
+    }
+  };
 
   const { data: vendor, isLoading, error } = useQuery<VendorDetails>({
     queryKey: ["admin-vendor-detail", vendorId],
@@ -494,15 +518,35 @@ export default function AdminVendorDetailPage() {
                     {profile?.gstin || "Not Submitted"}
                   </span>
                   {profile?.gstin && (
-                    <button
-                      onClick={() => copyToClipboard(profile.gstin!, "gstin")}
-                      className="text-xs text-muted-foreground hover:text-primary transition-colors p-1"
-                      title="Copy GSTIN"
-                    >
-                      {copiedField === "gstin" ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleVerifyGst(profile.gstin!)}
+                        disabled={gstLoading}
+                        className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/20 transition cursor-pointer disabled:opacity-50"
+                      >
+                        {gstLoading ? "Checking..." : "Verify GST"}
+                      </button>
+                      <button
+                        onClick={() => copyToClipboard(profile.gstin!, "gstin")}
+                        className="text-xs text-muted-foreground hover:text-primary transition-colors p-1"
+                        title="Copy GSTIN"
+                      >
+                        {copiedField === "gstin" ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
                   )}
                 </div>
+                {gstError && <p className="text-[11px] text-destructive mt-1">{gstError}</p>}
+                {gstInfo && (
+                  <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2 text-[11px] space-y-0.5">
+                    <p className="font-semibold text-emerald-600 dark:text-emerald-400">{gstInfo.status} ({gstInfo.mode})</p>
+                    {gstInfo.legal_name && <p>Legal: <strong>{gstInfo.legal_name}</strong></p>}
+                    {gstInfo.trade_name && <p>Trade: <strong>{gstInfo.trade_name}</strong></p>}
+                    {gstInfo.state && <p>State: {gstInfo.state}</p>}
+                    {gstInfo.note && <p className="text-muted-foreground">{gstInfo.note}</p>}
+                  </div>
+                )}
               </div>
 
               {/* PAN with Copy */}

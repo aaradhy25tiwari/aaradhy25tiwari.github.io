@@ -14,6 +14,27 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+interface OwnershipDoc {
+  id: string;
+  doc_type: string;
+  original_filename?: string;
+  url?: string;
+  created_at?: string;
+}
+
+interface DuplicateConflictInfo {
+  id: string;
+  slug: string;
+  title: string;
+  status: string;
+  vendor_name: string;
+  vendor_email?: string;
+  registration_number?: string;
+  machine_serial_no?: string;
+  chassis_number?: string;
+  ownership_documents?: OwnershipDoc[];
+}
+
 interface PendingMachine {
   id: string;
   slug: string;
@@ -37,6 +58,12 @@ interface PendingMachine {
   has_custom_terms?: boolean;
   rental_term_sheet?: any;
   sale_term_sheet?: any;
+  is_duplicate_flag?: boolean;
+  duplicate_of_machine_id?: string;
+  duplicate_conflict?: DuplicateConflictInfo | null;
+  ownership_docs_requested?: boolean;
+  ownership_docs_note?: string;
+  ownership_documents?: OwnershipDoc[];
 }
 
 export default function AdminReviewQueuePage() {
@@ -44,6 +71,26 @@ export default function AdminReviewQueuePage() {
   const [rejectId, setRejectId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
   const [previewMachine, setPreviewMachine] = useState<PendingMachine | null>(null);
+  const [ownershipModalMachine, setOwnershipModalMachine] = useState<PendingMachine | null>(null);
+  const [ownershipNote, setOwnershipNote] = useState("");
+  const [queueToast, setQueueToast] = useState<string | null>(null);
+
+  const requestDocsMutation = useMutation({
+    mutationFn: async ({ id, note }: { id: string; note: string }) => {
+      const { data } = await apiClient.post<{ message: string }>(`/admin/review-queue/${id}/request-ownership-docs`, {
+        note: note || undefined,
+      });
+      return data;
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["admin-review-queue"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-machines"] });
+      setOwnershipModalMachine(null);
+      setOwnershipNote("");
+      setQueueToast(res.message || "Ownership document request sent to both parties.");
+      setTimeout(() => setQueueToast(null), 5000);
+    },
+  });
 
   const { data, isLoading } = useQuery<{ results: PendingMachine[], total: number }>({
     queryKey: ["admin-review-queue"],
@@ -126,6 +173,13 @@ export default function AdminReviewQueuePage() {
         <p className="mt-1 text-sm text-muted-foreground">Approve or reject pending machine listings.</p>
       </div>
 
+      {queueToast && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
+          <CheckCircle className="h-4 w-4 shrink-0" />
+          <span>{queueToast}</span>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin" /></div>
       ) : machines.length === 0 ? (
@@ -166,6 +220,16 @@ export default function AdminReviewQueuePage() {
                     {machine.has_custom_terms && (
                       <span className="px-2 py-0.5 rounded text-[11px] bg-amber-500/10 text-amber-500 font-medium">
                         ⚠️ Custom Terms
+                      </span>
+                    )}
+                    {machine.is_duplicate_flag && (
+                      <span className="px-2 py-0.5 rounded text-[11px] bg-destructive/15 border border-destructive/30 text-destructive font-semibold">
+                        🚨 Duplicate Entry
+                      </span>
+                    )}
+                    {machine.ownership_docs_requested && (
+                      <span className="px-2 py-0.5 rounded text-[11px] bg-blue-500/10 text-blue-500 font-medium">
+                        📄 Docs Requested
                       </span>
                     )}
                   </div>
@@ -356,6 +420,64 @@ export default function AdminReviewQueuePage() {
                       </div>
                     )}
 
+                    {/* Duplicate Equipment Alert & Ownership Verification */}
+                    {(previewMachine.is_duplicate_flag || previewMachine.ownership_documents?.length) && (
+                      <div className="mt-4 rounded-xl border border-destructive/35 bg-destructive/5 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-destructive flex items-center gap-1.5">
+                            <AlertTriangle className="h-4 w-4" />
+                            {previewMachine.is_duplicate_flag ? "Duplicate Entry Flagged" : "Ownership Documents"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOwnershipModalMachine(previewMachine);
+                              setOwnershipNote(previewMachine.ownership_docs_note || "");
+                            }}
+                            className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 transition cursor-pointer"
+                          >
+                            {previewMachine.ownership_docs_requested ? "Re-request Ownership Docs" : "Request Ownership Docs"}
+                          </button>
+                        </div>
+
+                        {previewMachine.duplicate_conflict && (
+                          <div className="rounded-lg border border-border bg-background/80 p-2.5 text-xs space-y-1">
+                            <p className="font-semibold text-foreground">
+                              Conflicting Active Listing: {previewMachine.duplicate_conflict.title}
+                            </p>
+                            <p className="text-muted-foreground">
+                              Existing Vendor: <strong>{previewMachine.duplicate_conflict.vendor_name}</strong>
+                              {previewMachine.duplicate_conflict.vendor_email ? ` (${previewMachine.duplicate_conflict.vendor_email})` : ""} &middot; Status:{" "}
+                              <span className="uppercase font-semibold">{previewMachine.duplicate_conflict.status}</span>
+                            </p>
+                            {previewMachine.duplicate_conflict.ownership_documents && previewMachine.duplicate_conflict.ownership_documents.length > 0 && (
+                              <div className="pt-1 space-y-1">
+                                <p className="text-[11px] font-semibold text-muted-foreground">Existing Party Docs:</p>
+                                {previewMachine.duplicate_conflict.ownership_documents.map((doc) => (
+                                  <a key={doc.id} href={doc.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline mr-3">
+                                    {doc.original_filename || "Ownership Doc"} <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {previewMachine.ownership_documents && previewMachine.ownership_documents.length > 0 && (
+                          <div className="space-y-1">
+                            <p className="text-[11px] font-semibold text-muted-foreground">Submitted Applicant Docs:</p>
+                            <div className="flex flex-wrap gap-2">
+                              {previewMachine.ownership_documents.map((doc) => (
+                                <a key={doc.id} href={doc.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] text-primary hover:underline">
+                                  <FileText className="h-3 w-3" /> {doc.original_filename || "Document"} <ExternalLink className="h-3 w-3" />
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Custom terms review alert */}
                     {previewMachine.has_custom_terms && (
                       <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
@@ -486,6 +608,54 @@ export default function AdminReviewQueuePage() {
                 </button>
               </DialogFooter>
             </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Request Ownership Documents Modal */}
+      <Dialog open={!!ownershipModalMachine} onOpenChange={(o) => !o && setOwnershipModalMachine(null)}>
+        <DialogContent>
+          {ownershipModalMachine && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                requestDocsMutation.mutate({ id: ownershipModalMachine.id, note: ownershipNote });
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>Request Ownership Verification Docs</DialogTitle>
+                <DialogDescription>
+                  Sends an email &amp; notification to both the applicant and the existing listing owner to submit RC, invoice, or written owner authorization.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="my-4 space-y-2">
+                <label className="text-xs font-medium text-foreground">Instructions / Note to Vendors</label>
+                <textarea
+                  rows={4}
+                  value={ownershipNote}
+                  onChange={(e) => setOwnershipNote(e.target.value)}
+                  placeholder="e.g. Please upload RC Book / purchase invoice or written consent letter from the equipment owner to verify authorized listing."
+                  className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/20"
+                />
+              </div>
+              <DialogFooter>
+                <button
+                  type="button"
+                  onClick={() => setOwnershipModalMachine(null)}
+                  className="rounded-xl px-4 py-2 text-sm font-medium hover:bg-muted"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={requestDocsMutation.isPending}
+                  className="flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-600 disabled:opacity-50"
+                >
+                  {requestDocsMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Send Request to Both Parties
+                </button>
+              </DialogFooter>
+            </form>
           )}
         </DialogContent>
       </Dialog>

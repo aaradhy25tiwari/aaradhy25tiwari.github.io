@@ -32,12 +32,42 @@ class DarkModePreference(str, enum.Enum):
     dark = "dark"
 
 
+class Company(Base):
+    """Shared company entity grouping multiple users with the same GSTIN/PAN."""
+    __tablename__ = "companies"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name = Column(String(300), nullable=False)
+    gstin = Column(String(20), unique=True, nullable=True, index=True)
+    pan = Column(String(15), unique=True, nullable=True, index=True)
+    city = Column(String(100), nullable=True)
+    state = Column(String(100), nullable=True)
+    is_verified = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    users = relationship("User", back_populates="company")
+
+    def __repr__(self) -> str:
+        return f"<Company {self.name} [{self.gstin or self.pan or 'NO-TAX-ID'}]>"
+
+
 class User(Base):
     __tablename__ = "users"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     # Supabase Auth UID — same UUID as Supabase auth.users.id
     auth_uid = Column(UUID(as_uuid=True), unique=True, nullable=True, index=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    is_company_primary = Column(Boolean, default=True, nullable=False)
+    company_approved = Column(Boolean, default=True, nullable=False)
+    company_approved_at = Column(DateTime(timezone=True), nullable=True)
+    company_approved_by = Column(UUID(as_uuid=True), nullable=True)
     email = Column(String(255), unique=True, nullable=False, index=True)
     phone = Column(String(20), nullable=True)
     full_name = Column(String(200), nullable=False)
@@ -66,6 +96,7 @@ class User(Base):
     )
 
     # ── Relationships ─────────────────────────────────────────
+    company = relationship("Company", back_populates="users")
     vendor_profile = relationship("VendorProfile", back_populates="user", uselist=False, cascade="all, delete-orphan")
     customer_profile = relationship("CustomerProfile", back_populates="user", uselist=False, cascade="all, delete-orphan")
     broker_profile = relationship("BrokerProfile", back_populates="user", uselist=False, cascade="all, delete-orphan")

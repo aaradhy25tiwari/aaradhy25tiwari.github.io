@@ -1,7 +1,7 @@
 """
 Models package — import all models here so Alembic can discover them.
 """
-from app.models.user import User, VendorProfile, CustomerProfile, BrokerProfile, UserRole
+from app.models.user import User, Company, VendorProfile, CustomerProfile, BrokerProfile, UserRole
 from app.models.machine import (
     Machine, Category, SubCategory, MachineImage, MachineDocument,
     MachineCondition, ListingType, MachineStatus,
@@ -17,7 +17,7 @@ from app.models.master_data import EquipmentMasterData
 from app.models.password_reset_otp import PasswordResetOTP
 
 __all__ = [
-    "User", "VendorProfile", "CustomerProfile", "BrokerProfile", "UserRole",
+    "User", "Company", "VendorProfile", "CustomerProfile", "BrokerProfile", "UserRole",
     "Machine", "Category", "SubCategory", "MachineImage", "MachineDocument",
     "MachineCondition", "ListingType", "MachineStatus",
     "MachineRunningCondition", "MachineOwnershipType",
