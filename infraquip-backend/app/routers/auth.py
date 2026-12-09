@@ -892,16 +892,14 @@ async def _reconcile_company_affiliation(
     if matched_company:
         if current_user.company_id == matched_company.id:
             if getattr(current_user, "is_company_primary", False):
-                changed_ids = False
-                if norm_gstin and not matched_company.gstin:
-                    matched_company.gstin = norm_gstin
-                    changed_ids = True
-                if norm_pan and not matched_company.pan:
-                    matched_company.pan = norm_pan
-                    changed_ids = True
-                if changed_ids:
+                if (norm_gstin and not matched_company.gstin) or (norm_pan and not matched_company.pan):
                     try:
-                        await db.flush()
+                        async with db.begin_nested():
+                            if norm_gstin and not matched_company.gstin:
+                                matched_company.gstin = norm_gstin
+                            if norm_pan and not matched_company.pan:
+                                matched_company.pan = norm_pan
+                            await db.flush()
                     except IntegrityError:
                         raise HTTPException(
                             status_code=status.HTTP_400_BAD_REQUEST,

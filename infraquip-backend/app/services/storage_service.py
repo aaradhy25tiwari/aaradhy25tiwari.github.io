@@ -462,7 +462,7 @@ async def upload_machine_image(
     return storage_path, public_url
 
 
-def delete_storage_file(storage_path: str, bucket_name: str = BUCKET) -> None:
+def delete_storage_file(storage_path: str, bucket_name: str = BUCKET, *, raise_on_error: bool = False) -> None:
     """Delete a file from Supabase Storage."""
     try:
         supabase = _get_client()
@@ -470,6 +470,8 @@ def delete_storage_file(storage_path: str, bucket_name: str = BUCKET) -> None:
     except Exception as e:
         import logging
         logging.getLogger(__name__).error(f"Storage delete failed for {storage_path} in {bucket_name}: {e}")
+        if raise_on_error:
+            raise
 
 
 async def upload_machine_document(

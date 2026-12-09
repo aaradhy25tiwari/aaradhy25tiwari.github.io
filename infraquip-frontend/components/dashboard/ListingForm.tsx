@@ -241,6 +241,7 @@ export function ListingForm({ machine }: ListingFormProps) {
   );
   const [previousListingsTerms, setPreviousListingsTerms] = useState<any[]>([]);
   const [isSavingTerms, setIsSavingTerms] = useState(false);
+  const [hasUnsavedRestoredEdits, setHasUnsavedRestoredEdits] = useState(false);
 
   const updateRentalScope = <K extends keyof RentalTermSheet>(key: K, value: RentalTermSheet[K]) => {
     setRentalTerms((prev) => ({ ...(prev || DEFAULT_RENTAL_TERMS), [key]: value }));
@@ -267,43 +268,6 @@ export function ListingForm({ machine }: ListingFormProps) {
     }
   };
 
-  const handleSaveTermSheetAndFinish = async () => {
-    const targetId = savedId || machine?.id;
-    if (!targetId) return;
-    setIsSavingTerms(true);
-    setServerError(null);
-    try {
-      const currentListingType = watch("listing_type");
-      const isRent = currentListingType === "rent" || currentListingType === "both";
-      const isSale = currentListingType === "sale" || currentListingType === "both";
-
-      const finalRentalTerms = isRent ? (rentalTerms || DEFAULT_RENTAL_TERMS) : null;
-      const finalSaleTerms = isSale ? (saleTerms || DEFAULT_SALE_TERMS) : null;
-      const hasCustom = calculateHasCustomTerms(finalRentalTerms, finalSaleTerms);
-
-      await apiClient.put(`/vendor/listings/${targetId}`, {
-        rental_term_sheet: finalRentalTerms,
-        sale_term_sheet: finalSaleTerms,
-        has_custom_terms: hasCustom,
-      });
-      if (!isEditingRoute) {
-        localStorage.removeItem(DRAFT_KEY);
-      }
-      await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetId] });
-      await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
-      setDone(true);
-      scrollToTop();
-      setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
-    } catch (err: any) {
-      const detail = err.response?.data?.detail;
-      const msg = typeof detail === "string" ? detail : (err.message || "Failed to save term sheet.");
-      setServerError(msg);
-      scrollToTop();
-    } finally {
-      setIsSavingTerms(false);
-    }
-  };
-
   const initialDuration = parseDuration(machine?.min_rental_duration);
   const [durationValue, setDurationValue] = useState<number | "">(initialDuration.value);
   const [durationUnit, setDurationUnit] = useState<"hours" | "days" | "weeks" | "months">(initialDuration.unit);
@@ -312,9 +276,10 @@ export function ListingForm({ machine }: ListingFormProps) {
     register,
     handleSubmit,
     watch,
+    getValues,
     trigger,
     setValue,
-    formState: { errors, isSubmitting },
+    formState: { errors, isSubmitting, isDirty },
     reset,
   } = useForm<FormData>({
     resolver: zodResolver(schema) as any,
@@ -889,6 +854,7 @@ export function ListingForm({ machine }: ListingFormProps) {
     setSavedId(draft.saved_id ?? null);
     setRentalTerms(draft.rental_term_sheet ?? null);
     setSaleTerms(draft.sale_term_sheet ?? null);
+    setHasUnsavedRestoredEdits(true);
     setAvailableDraft(null);
     setFeedbackMessage("Draft restored");
     setTimeout(() => setFeedbackMessage(null), 3000);
@@ -1098,6 +1064,8 @@ export function ListingForm({ machine }: ListingFormProps) {
       const targetEditId = machine?.id || savedId;
       if (isEditing && targetEditId) {
         await apiClient.put(`/vendor/listings/${targetEditId}`, cleanPayload);
+        setHasUnsavedRestoredEdits(false);
+        reset(getValues());
         await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetEditId] });
         await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
         if (saveAction === "photos") {
@@ -1116,6 +1084,8 @@ export function ListingForm({ machine }: ListingFormProps) {
       } else {
         const { data } = await apiClient.post<Machine>("/vendor/listings", cleanPayload);
         setSavedId(data.id);
+        setHasUnsavedRestoredEdits(false);
+        reset(getValues());
         await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
         localStorage.setItem(
           DRAFT_KEY,
@@ -1137,6 +1107,144 @@ export function ListingForm({ machine }: ListingFormProps) {
     }
   };
 
+  const buildFullUpdatePayload = (payload: Record<string, any>) => {
+    const cleanPayload: Record<string, any> = { ...payload };
+    if (!cleanPayload.contact_for_price) {
+      if (selectedDuration !== "hourly") cleanPayload.rental_price_hourly = null;
+      if (selectedDuration !== "daily") cleanPayload.rental_price_daily = null;
+      if (selectedDuration !== "weekly") cleanPayload.rental_price_weekly = null;
+      if (selectedDuration !== "monthly") cleanPayload.rental_price_monthly = null;
+      cleanPayload.is_negotiable = Boolean(cleanPayload.is_negotiable);
+    } else {
+      cleanPayload.rental_price_hourly = null;
+      cleanPayload.rental_price_daily = null;
+      cleanPayload.rental_price_weekly = null;
+      cleanPayload.rental_price_monthly = null;
+      cleanPayload.is_negotiable = false;
+    }
+    cleanPayload.is_rto_registered = watch("is_rto_registered");
+    cleanPayload.registration_number = watch("registration_number") || null;
+    cleanPayload.chassis_number = watch("chassis_number") || null;
+    cleanPayload.machine_serial_no = watch("machine_serial_no") || null;
+    cleanPayload.serial_plate_photo_url = watch("serial_plate_photo_url") || null;
+    const isRent = cleanPayload.listing_type === "rent" || cleanPayload.listing_type === "both";
+    const isSale = cleanPayload.listing_type === "sale" || cleanPayload.listing_type === "both";
+    cleanPayload.rental_term_sheet = isRent ? (rentalTerms || DEFAULT_RENTAL_TERMS) : null;
+    cleanPayload.sale_term_sheet = isSale ? (saleTerms || DEFAULT_SALE_TERMS) : null;
+    cleanPayload.has_custom_terms = calculateHasCustomTerms(
+      cleanPayload.rental_term_sheet,
+      cleanPayload.sale_term_sheet
+    );
+    return cleanPayload;
+  };
+
+  const handleSaveTermSheetAndFinish = async () => {
+    const targetId = savedId || machine?.id;
+    if (!targetId) return;
+    setIsSavingTerms(true);
+    setServerError(null);
+    try {
+      const needsFullFormSave = isDirty || hasUnsavedRestoredEdits;
+      if (needsFullFormSave) {
+        if (!(await trigger(stepFields[0]))) {
+          setStep(0);
+          scrollToTop();
+          setIsSavingTerms(false);
+          return;
+        }
+        if (!(await trigger(stepFields[1]))) {
+          setStep(1);
+          scrollToTop();
+          setIsSavingTerms(false);
+          return;
+        }
+        if (!(await trigger(stepFields[2]))) {
+          setStep(2);
+          scrollToTop();
+          setIsSavingTerms(false);
+          return;
+        }
+        const fullPayload = buildFullUpdatePayload(getValues());
+        await apiClient.put(`/vendor/listings/${targetId}`, fullPayload);
+        setHasUnsavedRestoredEdits(false);
+        reset(getValues());
+      } else {
+        const currentListingType = watch("listing_type");
+        const isRent = currentListingType === "rent" || currentListingType === "both";
+        const isSale = currentListingType === "sale" || currentListingType === "both";
+
+        const finalRentalTerms = isRent ? (rentalTerms || DEFAULT_RENTAL_TERMS) : null;
+        const finalSaleTerms = isSale ? (saleTerms || DEFAULT_SALE_TERMS) : null;
+        const hasCustom = calculateHasCustomTerms(finalRentalTerms, finalSaleTerms);
+
+        await apiClient.put(`/vendor/listings/${targetId}`, {
+          rental_term_sheet: finalRentalTerms,
+          sale_term_sheet: finalSaleTerms,
+          has_custom_terms: hasCustom,
+        });
+      }
+      if (!isEditingRoute) {
+        localStorage.removeItem(DRAFT_KEY);
+      }
+      await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetId] });
+      await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
+      setDone(true);
+      scrollToTop();
+      setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
+    } catch (err: any) {
+      const detail = err.response?.data?.detail;
+      const msg = typeof detail === "string" ? detail : (err.message || "Failed to save term sheet.");
+      setServerError(msg);
+      scrollToTop();
+    } finally {
+      setIsSavingTerms(false);
+    }
+  };
+
+  const handleStep3SaveAndExit = async () => {
+    const targetId = savedId || machine?.id;
+    if ((isDirty || hasUnsavedRestoredEdits) && targetId) {
+      if (!(await trigger(stepFields[0]))) {
+        setStep(0);
+        scrollToTop();
+        return;
+      }
+      if (!(await trigger(stepFields[1]))) {
+        setStep(1);
+        scrollToTop();
+        return;
+      }
+      if (!(await trigger(stepFields[2]))) {
+        setStep(2);
+        scrollToTop();
+        return;
+      }
+      setIsSavingTerms(true);
+      setServerError(null);
+      try {
+        await apiClient.put(`/vendor/listings/${targetId}`, buildFullUpdatePayload(getValues()));
+        setHasUnsavedRestoredEdits(false);
+        reset(getValues());
+        if (!isEditingRoute) {
+          localStorage.removeItem(DRAFT_KEY);
+        }
+        await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetId] });
+        await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
+      } catch (err: any) {
+        const detail = err.response?.data?.detail;
+        setServerError(typeof detail === "string" ? detail : (err.message || "Failed to save changes."));
+        scrollToTop();
+        return;
+      } finally {
+        setIsSavingTerms(false);
+      }
+    } else if (!isEditingRoute) {
+      localStorage.removeItem(DRAFT_KEY);
+    }
+    setDone(true);
+    setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
+  };
+
   const discardDraft = () => {
     if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
     localStorage.removeItem(DRAFT_KEY);
@@ -1156,6 +1264,7 @@ export function ListingForm({ machine }: ListingFormProps) {
     setRentalTerms(null);
     setSaleTerms(null);
     setSavedId(null);
+    setHasUnsavedRestoredEdits(false);
     reset(EMPTY_FORM_VALUES);
     setStep(0);
     setFeedbackMessage("Draft discarded");
@@ -1249,7 +1358,7 @@ export function ListingForm({ machine }: ListingFormProps) {
       {/* Step indicator */}
       <div className="flex items-center gap-2">
         {STEPS.map((s, i) => {
-          const isAccessible = isEditing || i <= step;
+          const isAccessible = i <= step || (isEditing && !(isDirty || hasUnsavedRestoredEdits));
           return (
             <div key={s.id} className="flex items-center gap-2 flex-1">
               <button
@@ -2269,13 +2378,11 @@ export function ListingForm({ machine }: ListingFormProps) {
                     <Button
                       type="button"
                       variant="outline"
+                      disabled={isSavingTerms}
                       className="cursor-pointer"
-                      onClick={() => {
-                        setDone(true);
-                        setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
-                      }}
+                      onClick={handleStep3SaveAndExit}
                     >
-                      Save & Exit
+                      Save &amp; Exit
                     </Button>
                   )}
                   <Button

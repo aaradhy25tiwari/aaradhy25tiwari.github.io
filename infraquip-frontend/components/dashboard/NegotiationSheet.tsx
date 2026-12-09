@@ -104,13 +104,13 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   if (Array.isArray(detail) && detail.length > 0) {
     const msgs = detail
       .map((item) => {
-        if (typeof item === "string") return item;
+        if (typeof item === "string") return item.trim();
         if (item && typeof item === "object" && "msg" in item && typeof (item as { msg?: unknown }).msg === "string") {
-          return (item as { msg: string }).msg;
+          return (item as { msg: string }).msg.trim();
         }
         return null;
       })
-      .filter((v): v is string => Boolean(v));
+      .filter((v): v is string => Boolean(v && v.trim()));
     if (msgs.length > 0) {
       return msgs.join("; ");
     }

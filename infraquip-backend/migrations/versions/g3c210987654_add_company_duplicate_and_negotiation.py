@@ -7,9 +7,12 @@ Create Date: 2026-12-08 16:30:00.000000
 """
 import uuid
 import re
+import logging
 from typing import Sequence, Union
 from alembic import op
 from sqlalchemy import text
+
+logger = logging.getLogger("alembic.runtime.migration")
 
 revision: str = 'g3c210987654'
 down_revision: Union[str, None] = 'f2b109876543'
@@ -65,8 +68,10 @@ def upgrade() -> None:
         gstin = re.sub(r"\s+", "", r.raw_gstin).upper() if r.raw_gstin else None
         pan = re.sub(r"\s+", "", r.raw_pan).upper() if r.raw_pan else None
         if gstin and len(gstin) > 20:
+            logger.warning("Migration g3c210987654: discarding overlength GSTIN (len=%d) for user %s", len(gstin), r.id)
             gstin = None
         if pan and len(pan) > 15:
+            logger.warning("Migration g3c210987654: discarding overlength PAN (len=%d) for user %s", len(pan), r.id)
             pan = None
         if gstin and len(gstin) == 15 and not pan:
             pan = gstin[2:12]

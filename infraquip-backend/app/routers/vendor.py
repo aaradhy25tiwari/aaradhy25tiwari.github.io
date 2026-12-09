@@ -36,19 +36,38 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_PENDING_DOC_RECONCILIATIONS: set[asyncio.Task] = set()
 
 
 async def _reconcile_orphan_document(doc_id: uuid.UUID, storage_path: str) -> None:
-    """Best-effort reconciliation when document commit outcome was uncertain."""
-    try:
-        async with AsyncSessionLocal() as check_db:
-            exists = (
-                await check_db.execute(select(MachineDocument.id).where(MachineDocument.id == doc_id))
-            ).scalar_one_or_none()
-        if not exists:
-            await asyncio.to_thread(delete_storage_file, storage_path, PRIVATE_VERIFICATION_BUCKET)
-    except Exception as exc:
-        logger.error(f"Orphan document reconciliation failed for {storage_path}: {exc}")
+    """
+    Verify in a fresh database session whether MachineDocument metadata was committed.
+    Retains the file when committed; deletes it otherwise, propagating errors so callers can retry.
+    """
+    async with AsyncSessionLocal() as check_db:
+        exists = (
+            await check_db.execute(select(MachineDocument.id).where(MachineDocument.id == doc_id))
+        ).scalar_one_or_none()
+    if not exists:
+        await asyncio.to_thread(delete_storage_file, storage_path, PRIVATE_VERIFICATION_BUCKET, raise_on_error=True)
+
+
+async def _retry_reconcile_orphan_document(doc_id: uuid.UUID, storage_path: str) -> None:
+    """Retry orphan document reconciliation with backoff after the HTTP error response returns."""
+    for delay in (2, 8, 30):
+        await asyncio.sleep(delay)
+        try:
+            await _reconcile_orphan_document(doc_id, storage_path)
+            return
+        except Exception as exc:
+            logger.error(f"Retry orphan document reconciliation failed for {storage_path} (doc {doc_id}): {exc}")
+
+
+def _schedule_doc_reconciliation(doc_id: uuid.UUID, storage_path: str) -> None:
+    """Dispatch background reconciliation independent of request/HTTPException lifecycle."""
+    task = asyncio.create_task(_retry_reconcile_orphan_document(doc_id, storage_path))
+    _PENDING_DOC_RECONCILIATIONS.add(task)
+    task.add_done_callback(_PENDING_DOC_RECONCILIATIONS.discard)
 
 
 async def _acquire_equipment_locks(
@@ -847,9 +866,10 @@ async def upload_listing_document(
     except (IntegrityError, DataError, ProgrammingError) as confirmed_err:
         try:
             await db.rollback()
-            await asyncio.to_thread(delete_storage_file, storage_path, PRIVATE_VERIFICATION_BUCKET)
-        except Exception:
-            background_tasks.add_task(_reconcile_orphan_document, doc_id, storage_path)
+            await asyncio.to_thread(delete_storage_file, storage_path, PRIVATE_VERIFICATION_BUCKET, raise_on_error=True)
+        except Exception as cleanup_err:
+            logger.error(f"Immediate orphan cleanup failed for {storage_path}, scheduling recovery: {cleanup_err}")
+            _schedule_doc_reconciliation(doc_id, storage_path)
         logger.error(f"DB error saving MachineDocument for machine {machine_id}: {confirmed_err}")
         raise HTTPException(status_code=500, detail="Failed to save document metadata. Please try again.")
     except (SQLAlchemyError, Exception) as uncertain_err:
@@ -860,8 +880,9 @@ async def upload_listing_document(
         # Commit outcome may be uncertain (e.g. lost connection/ACK): verify in fresh session before deleting
         try:
             await _reconcile_orphan_document(doc_id, storage_path)
-        except Exception:
-            background_tasks.add_task(_reconcile_orphan_document, doc_id, storage_path)
+        except Exception as rec_err:
+            logger.error(f"Reconciliation check/delete failed for {storage_path} (doc {doc_id}), scheduling retry: {rec_err}")
+            _schedule_doc_reconciliation(doc_id, storage_path)
         logger.error(f"Uncertain commit outcome saving MachineDocument for machine {machine_id}: {uncertain_err}")
         raise HTTPException(status_code=500, detail="Failed to save document metadata. Please try again.")
 
