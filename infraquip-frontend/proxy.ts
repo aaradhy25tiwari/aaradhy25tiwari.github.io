@@ -88,11 +88,8 @@ export async function proxy(request: NextRequest) {
     const targetUrl = typeof url === "string" ? new URL(url, request.url) : url;
     const redirectResponse = NextResponse.redirect(targetUrl);
 
-    // If an API key configuration error occurred, preserve existing session cookies without removals
+    // If an API key configuration error occurred, return a clean redirect without mutating incoming cookies
     if (isConfigError) {
-      originalRequestCookies.forEach((cookie) => {
-        redirectResponse.cookies.set(cookie);
-      });
       return redirectResponse;
     }
 

@@ -462,14 +462,14 @@ async def upload_machine_image(
     return storage_path, public_url
 
 
-def delete_storage_file(storage_path: str) -> None:
+def delete_storage_file(storage_path: str, bucket_name: str = BUCKET) -> None:
     """Delete a file from Supabase Storage."""
     try:
         supabase = _get_client()
-        supabase.storage.from_(BUCKET).remove([storage_path])
+        supabase.storage.from_(bucket_name).remove([storage_path])
     except Exception as e:
         import logging
-        logging.getLogger(__name__).error(f"Storage delete failed for {storage_path}: {e}")
+        logging.getLogger(__name__).error(f"Storage delete failed for {storage_path} in {bucket_name}: {e}")
 
 
 async def upload_machine_document(
@@ -498,34 +498,37 @@ async def upload_machine_document(
     else:
         safe_ext, safe_content_type = validate_and_inspect_image(raw_content)
 
-    supabase = _get_client()
     clean_vendor_id = str(uuid.UUID(str(vendor_id)))
     clean_machine_id = str(uuid.UUID(str(machine_id)))
     clean_doc_type = "".join(c for c in (doc_type or "ownership") if c.isalnum() or c == "_")[:30] or "ownership"
     file_name = f"{clean_doc_type}_{uuid.uuid4()}.{safe_ext}"
     storage_path = f"ownership_docs/{clean_vendor_id}/{clean_machine_id}/{file_name}"
 
-    try:
-        supabase.storage.from_(PRIVATE_VERIFICATION_BUCKET).upload(
-            path=storage_path,
-            file=raw_content,
-            file_options={"content-type": safe_content_type, "upsert": "false"},
-        )
-    except Exception as e:
-        if "Bucket not found" in str(e) or "NoSuchBucket" in str(e):
-            _ensure_bucket(supabase, PRIVATE_VERIFICATION_BUCKET, is_public=False)
+    def _do_upload_and_sign() -> str:
+        supabase = _get_client()
+        try:
             supabase.storage.from_(PRIVATE_VERIFICATION_BUCKET).upload(
                 path=storage_path,
                 file=raw_content,
                 file_options={"content-type": safe_content_type, "upsert": "false"},
             )
-        else:
-            logger.error(f"Storage upload error for machine document {storage_path}: {e}")
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Failed to store document. Please try again.",
-            )
+        except Exception as e:
+            if "Bucket not found" in str(e) or "NoSuchBucket" in str(e):
+                _ensure_bucket(supabase, PRIVATE_VERIFICATION_BUCKET, is_public=False)
+                supabase.storage.from_(PRIVATE_VERIFICATION_BUCKET).upload(
+                    path=storage_path,
+                    file=raw_content,
+                    file_options={"content-type": safe_content_type, "upsert": "false"},
+                )
+            else:
+                logger.error(f"Storage upload error for machine document {storage_path}: {e}")
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Failed to store document. Please try again.",
+                )
 
-    signed_url = get_signed_url(storage_path, expires_in=3600, bucket_name=PRIVATE_VERIFICATION_BUCKET) or ""
+        return get_signed_url(storage_path, expires_in=3600, bucket_name=PRIVATE_VERIFICATION_BUCKET) or ""
+
+    signed_url = await asyncio.to_thread(_do_upload_and_sign)
     orig_name = (file.filename or file_name)[:250]
     return storage_path, signed_url, orig_name

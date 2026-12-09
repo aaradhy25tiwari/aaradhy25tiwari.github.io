@@ -1,14 +1,17 @@
 import uuid
 import logging
+from typing import Optional
 from fastapi import APIRouter, HTTPException, status, BackgroundTasks, Request
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import select, or_
+from sqlalchemy.exc import IntegrityError
 from supabase import create_client, Client
 
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.deps import CurrentUser, DBSession
-from app.models.user import User, UserRole, VendorProfile, CustomerProfile, BrokerProfile
+from app.models.user import User, Company, UserRole, VendorProfile, CustomerProfile, BrokerProfile
+from app.models.machine import Machine, MachineStatus
 from app.models.subscription import Subscription, SubscriptionPlan
 from app.schemas.user import (
     RegisterRequest, ForgotPasswordRequest,
@@ -844,6 +847,130 @@ async def update_me(
     return current_user
 
 
+async def _reconcile_company_affiliation(
+    db: DBSession,
+    current_user: User,
+    gstin_val: Optional[str],
+    pan_val: Optional[str],
+    company_name: Optional[str],
+    city: Optional[str],
+    state: Optional[str],
+) -> None:
+    """Reconcile User.company_id and approval flags when GSTIN/PAN changes, preventing silent listing transfers."""
+    from app.services.gst_service import extract_gstin_and_pan, normalize_identifier
+    from app.services.notification_service import create_notification, NotificationType
+
+    raw_tax = gstin_val or pan_val
+    if not raw_tax:
+        return
+
+    norm_gstin = normalize_identifier(gstin_val) if gstin_val else None
+    norm_pan = normalize_identifier(pan_val) if pan_val else None
+    if norm_gstin and not norm_pan and len(norm_gstin) == 15:
+        try:
+            _, norm_pan = extract_gstin_and_pan(norm_gstin)
+        except ValueError:
+            norm_pan = norm_gstin[2:12]
+
+    conds = []
+    if norm_gstin:
+        conds.append(Company.gstin == norm_gstin)
+    if norm_pan:
+        conds.append(Company.pan == norm_pan)
+    if not conds:
+        return
+
+    comp_res = await db.execute(select(Company).where(or_(*conds)).limit(1))
+    matched_company = comp_res.scalar_one_or_none()
+
+    if matched_company:
+        if current_user.company_id == matched_company.id:
+            return
+        if current_user.company_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot switch company affiliation after joining a company.",
+            )
+        has_listings = (
+            await db.execute(
+                select(Machine.id)
+                .where(Machine.vendor_id == current_user.id, Machine.status != MachineStatus.deleted)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if has_listings:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot link an existing company's GSTIN/PAN while holding existing equipment listings.",
+            )
+
+        primary_res = await db.execute(
+            select(User)
+            .where(User.company_id == matched_company.id, User.is_company_primary == True)
+            .order_by(User.created_at.asc())
+            .limit(1)
+        )
+        primary_user = primary_res.scalar_one_or_none()
+        current_user.company_id = matched_company.id
+        if primary_user is not None and primary_user.id != current_user.id:
+            current_user.is_company_primary = False
+            current_user.company_approved = False
+            try:
+                async with db.begin_nested():
+                    await create_notification(
+                        db,
+                        user_id=primary_user.id,
+                        type=NotificationType.system,
+                        title=f"Team Approval Needed: {current_user.full_name}",
+                        body=f"{current_user.full_name} ({current_user.email}) linked your company GSTIN and needs your approval to post or edit listings.",
+                        link="/dashboard/vendor/listings",
+                    )
+            except Exception as notify_err:
+                logger.warning(f"Failed to notify primary user during profile GSTIN update: {notify_err}")
+        else:
+            current_user.is_company_primary = True
+            current_user.company_approved = True
+        return
+
+    # No existing company matched this GSTIN/PAN
+    if current_user.company_id is not None:
+        own_comp = (await db.execute(select(Company).where(Company.id == current_user.company_id))).scalar_one_or_none()
+        if own_comp:
+            if not getattr(current_user, "is_company_primary", False):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only the Primary User can update the company's GSTIN or PAN.",
+                )
+            if norm_gstin and own_comp.gstin != norm_gstin:
+                own_comp.gstin = norm_gstin
+            if norm_pan and own_comp.pan != norm_pan:
+                own_comp.pan = norm_pan
+            try:
+                await db.flush()
+            except IntegrityError:
+                raise HTTPException(status_code=400, detail="GSTIN or PAN conflicts with another company.")
+        return
+
+    try:
+        async with db.begin_nested():
+            new_company = Company(
+                id=uuid.uuid4(),
+                name=company_name or current_user.full_name,
+                gstin=norm_gstin,
+                pan=norm_pan,
+                city=city,
+                state=state,
+            )
+            db.add(new_company)
+            await db.flush()
+            current_user.company_id = new_company.id
+            current_user.is_company_primary = True
+            current_user.company_approved = True
+    except IntegrityError:
+        # Concurrent create race — re-run reconciliation
+        await _reconcile_company_affiliation(db, current_user, norm_gstin, norm_pan, company_name, city, state)
+
+
 # ── PUT /auth/me/vendor-profile ────────────────────────────────
 @router.put("/me/vendor-profile", response_model=UserResponse)
 @limiter.limit(settings.RATE_LIMIT_AUTHENTICATED, key_func=get_authenticated_user_key)
@@ -864,7 +991,19 @@ async def update_vendor_profile(
     if not profile:
         raise HTTPException(status_code=404, detail="Vendor profile not found")
 
-    for field, value in payload.model_dump(exclude_none=True).items():
+    updates = payload.model_dump(exclude_none=True)
+    if "gstin" in updates or "pan" in updates:
+        await _reconcile_company_affiliation(
+            db=db,
+            current_user=current_user,
+            gstin_val=updates.get("gstin") if "gstin" in updates else profile.gstin,
+            pan_val=updates.get("pan") if "pan" in updates else profile.pan,
+            company_name=updates.get("company_name") or profile.company_name,
+            city=updates.get("city") or profile.city,
+            state=updates.get("state") or profile.state,
+        )
+
+    for field, value in updates.items():
         setattr(profile, field, value)
 
     await db.commit()
@@ -891,7 +1030,19 @@ async def update_broker_profile(
     if not profile:
         raise HTTPException(status_code=404, detail="Broker profile not found")
 
-    for field, value in payload.model_dump(exclude_none=True).items():
+    updates = payload.model_dump(exclude_none=True)
+    if "gstin" in updates or "pan" in updates:
+        await _reconcile_company_affiliation(
+            db=db,
+            current_user=current_user,
+            gstin_val=updates.get("gstin") if "gstin" in updates else profile.gstin,
+            pan_val=updates.get("pan") if "pan" in updates else profile.pan,
+            company_name=updates.get("company_name") or profile.company_name,
+            city=updates.get("city") or profile.city,
+            state=updates.get("state") or profile.state,
+        )
+
+    for field, value in updates.items():
         setattr(profile, field, value)
 
     await db.commit()

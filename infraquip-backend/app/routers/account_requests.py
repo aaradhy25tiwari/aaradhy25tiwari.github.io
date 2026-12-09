@@ -536,16 +536,17 @@ async def approve_account_request(
 
     if primary_company_user is not None:
         try:
-            await create_notification(
-                db,
-                user_id=primary_company_user.id,
-                type=NotificationType.system,
-                title=f"Team Approval Needed: {req.full_name}",
-                body=f"{req.full_name} ({req.email}) registered under your company GSTIN and needs your approval to post or edit listings.",
-                link="/dashboard/vendor/listings",
-            )
-        except Exception:
-            pass
+            async with db.begin_nested():
+                await create_notification(
+                    db,
+                    user_id=primary_company_user.id,
+                    type=NotificationType.system,
+                    title=f"Team Approval Needed: {req.full_name}",
+                    body=f"{req.full_name} ({req.email}) registered under your company GSTIN and needs your approval to post or edit listings.",
+                    link="/dashboard/vendor/listings",
+                )
+        except Exception as notify_err:
+            logger.warning(f"Failed to create team approval notification: {notify_err}")
 
     # Role-specific profile
     if role_enum == UserRole.vendor:

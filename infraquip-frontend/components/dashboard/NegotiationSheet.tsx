@@ -121,6 +121,7 @@ export function NegotiationSheet({
   const [durationUnit, setDurationUnit] = useState("months");
   const [termsNote, setTermsNote] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [respondError, setRespondError] = useState<string | null>(null);
 
   const invalidateAll = () => {
     for (const key of invalidateKeys) {
@@ -164,7 +165,20 @@ export function NegotiationSheet({
     mutationFn: async ({ offerId, action }: { offerId: string; action: "accept" | "reject" }) => {
       await apiClient.patch(`/enquiries/${enquiryId}/counter-offer/${offerId}`, { action });
     },
+    onMutate: () => {
+      setRespondError(null);
+    },
     onSuccess: () => {
+      setRespondError(null);
+    },
+    onError: (err: unknown) => {
+      const msg =
+        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail ||
+        (err as Error)?.message ||
+        "Could not update counter-offer response";
+      setRespondError(msg);
+    },
+    onSettled: () => {
       invalidateAll();
     },
   });
@@ -346,6 +360,8 @@ export function NegotiationSheet({
           </div>
         </form>
       )}
+
+      {respondError && <p className="text-xs text-destructive">{respondError}</p>}
 
       {/* Comparative Offers Table */}
       {offers.length > 0 ? (

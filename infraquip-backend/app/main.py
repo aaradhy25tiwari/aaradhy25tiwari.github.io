@@ -107,11 +107,37 @@ async def lifespan(app: FastAPI):
                         WHERE a.attrelid = 'enquiries'::regclass
                           AND a.attnum > 0
                           AND NOT a.attisdropped
-                          AND a.attname IN ('enquiry_number', 'duration_unit', 'duration_value', 'pincode');
+                          AND a.attname IN ('enquiry_number', 'duration_unit', 'duration_value', 'pincode', 'negotiation_offers');
                     """)
                 )
                 cols = {row[0] for row in res_cols.fetchall()}
-                required_cols = {"enquiry_number", "duration_unit", "duration_value", "pincode"}
+                required_cols = {"enquiry_number", "duration_unit", "duration_value", "pincode", "negotiation_offers"}
+
+                res_user_cols = await check_conn.execute(
+                    text("""
+                        SELECT a.attname
+                        FROM pg_attribute a
+                        WHERE a.attrelid = 'users'::regclass
+                          AND a.attnum > 0
+                          AND NOT a.attisdropped
+                          AND a.attname IN ('company_id', 'is_company_primary', 'company_approved');
+                    """)
+                )
+                user_cols = {row[0] for row in res_user_cols.fetchall()}
+                required_user_cols = {"company_id", "is_company_primary", "company_approved"}
+
+                res_machine_cols = await check_conn.execute(
+                    text("""
+                        SELECT a.attname
+                        FROM pg_attribute a
+                        WHERE a.attrelid = 'machines'::regclass
+                          AND a.attnum > 0
+                          AND NOT a.attisdropped
+                          AND a.attname IN ('is_duplicate_flag', 'duplicate_of_machine_id', 'ownership_docs_requested', 'ownership_docs_note');
+                    """)
+                )
+                machine_cols = {row[0] for row in res_machine_cols.fetchall()}
+                required_machine_cols = {"is_duplicate_flag", "duplicate_of_machine_id", "ownership_docs_requested", "ownership_docs_note"}
 
                 res_idx = await check_conn.execute(
                     text("""
@@ -129,15 +155,20 @@ async def lifespan(app: FastAPI):
                 )
                 has_index = res_idx.scalar_one_or_none() is not None
 
-                if cols != required_cols or not has_index:
-                    missing = required_cols - cols
+                if (
+                    cols != required_cols
+                    or user_cols != required_user_cols
+                    or machine_cols != required_machine_cols
+                    or not has_index
+                ):
+                    missing = (required_cols - cols) | (required_user_cols - user_cols) | (required_machine_cols - machine_cols)
                     logger.error(
-                        f"Enquiries schema incompatible after failed migration: missing_columns={missing}, has_index={has_index}"
+                        f"Schema incompatible after failed migration: missing_columns={missing}, has_index={has_index}"
                     )
                     raise RuntimeError(
-                        f"Enquiries schema is incompatible and auto-migration failed: {e}"
+                        f"Database schema is incompatible and auto-migration failed: {e}"
                     ) from e
-                logger.info("Enquiries schema confirmed compatible despite migration note.")
+                logger.info("Database schema confirmed compatible despite migration note.")
         except RuntimeError:
             raise
         except Exception as check_err:

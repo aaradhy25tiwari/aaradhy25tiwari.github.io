@@ -73,7 +73,7 @@ export default function AdminMachinesPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [rejectId, setRejectId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
-  const [previewMachine, setPreviewMachine] = useState<AdminMachineItem | null>(null);
+  const [previewMachineId, setPreviewMachineId] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery<ApiResponse>({
     queryKey: ["admin-machines", activeTab],
@@ -86,6 +86,10 @@ export default function AdminMachinesPage() {
   });
 
   const machines = data?.results ?? [];
+  const previewMachine = useMemo(
+    () => (previewMachineId ? machines.find((m) => m.id === previewMachineId) ?? null : null),
+    [machines, previewMachineId]
+  );
 
   const filteredMachines = useMemo(() => {
     if (!searchQuery.trim()) return machines;
@@ -114,7 +118,7 @@ export default function AdminMachinesPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-machines"] });
       queryClient.invalidateQueries({ queryKey: ["admin-review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
-      setPreviewMachine(null);
+      setPreviewMachineId(null);
     },
   });
 
@@ -127,7 +131,7 @@ export default function AdminMachinesPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-machines"] });
       queryClient.invalidateQueries({ queryKey: ["admin-review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
-      setPreviewMachine(null);
+      setPreviewMachineId(null);
     },
   });
 
@@ -141,7 +145,7 @@ export default function AdminMachinesPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
       setRejectId(null);
       setRejectionReason("");
-      setPreviewMachine(null);
+      setPreviewMachineId(null);
     },
   });
 
@@ -379,7 +383,7 @@ export default function AdminMachinesPage() {
                 {/* Preview */}
                 <button
                   type="button"
-                  onClick={() => setPreviewMachine(machine)}
+                  onClick={() => setPreviewMachineId(machine.id)}
                   className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs font-semibold hover:bg-muted transition-colors cursor-pointer"
                 >
                   <Eye className="h-3.5 w-3.5" /> Preview
@@ -496,7 +500,7 @@ export default function AdminMachinesPage() {
       </Dialog>
 
       {/* ── Preview Modal ───────────────────────────────────── */}
-      <Dialog open={!!previewMachine} onOpenChange={(o) => !o && setPreviewMachine(null)}>
+      <Dialog open={!!previewMachine} onOpenChange={(o) => !o && setPreviewMachineId(null)}>
         <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
           {previewMachine && (
             <>
@@ -659,7 +663,7 @@ export default function AdminMachinesPage() {
                     type="button"
                     onClick={() => {
                       reactivateMutation.mutate(previewMachine.id);
-                      setPreviewMachine(null);
+                      setPreviewMachineId(null);
                     }}
                     disabled={reactivateMutation.isPending}
                     className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"

@@ -271,10 +271,14 @@ class MachineListItemResponse(BaseModel):
     fuel_included: Optional[bool] = None
     operators_included: Optional[bool] = None
     has_custom_terms: bool = False
+    model_config = {"from_attributes": True}
+
+
+class VendorMachineListItemResponse(MachineListItemResponse):
+    """Vendor-facing list item including moderation/duplicate/ownership request metadata."""
     is_duplicate_flag: bool = False
     ownership_docs_requested: bool = False
     ownership_docs_note: Optional[str] = None
-    model_config = {"from_attributes": True}
 
 
 class MachineDetailResponse(BaseModel):
@@ -334,15 +338,28 @@ class MachineDetailResponse(BaseModel):
     sale_term_sheet: Optional[SaleTermSheet] = None
     has_custom_terms: bool = False
     is_term_sheet_locked: bool = False
+    model_config = {"from_attributes": True}
+
+
+class VendorMachineDetailResponse(MachineDetailResponse):
+    """Vendor-facing full detail including moderation/duplicate/ownership metadata."""
     is_duplicate_flag: bool = False
     duplicate_of_machine_id: Optional[UUID] = None
     ownership_docs_requested: bool = False
     ownership_docs_note: Optional[str] = None
-    model_config = {"from_attributes": True}
 
 
 class PaginatedMachineResponse(BaseModel):
     results: List[MachineListItemResponse]
+    total: int
+    page: int
+    per_page: int
+    total_pages: int
+    city: Optional[str] = None
+
+
+class VendorPaginatedMachineResponse(BaseModel):
+    results: List[VendorMachineListItemResponse]
     total: int
     page: int
     per_page: int

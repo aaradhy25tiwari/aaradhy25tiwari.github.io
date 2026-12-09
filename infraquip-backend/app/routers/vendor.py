@@ -6,12 +6,16 @@ import uuid
 import re
 import math
 import asyncio
+import hashlib
+import logging
 from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, status, UploadFile, File, Form, BackgroundTasks, Query, Request
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import selectinload, joinedload
 
+from app.database import AsyncSessionLocal
 from app.deps import VendorUser, DBSession
 from app.models.machine import Machine, MachineStatus, MachineImage, MachineDocument, Category
 from app.models.user import User, Company
@@ -19,17 +23,65 @@ from app.models.enquiry import Enquiry, EnquiryStatus
 from app.models.subscription import Subscription
 from app.schemas.machine import (
     MachineCreateRequest, MachineUpdateRequest,
-    MachineDetailResponse, MachineListItemResponse, PaginatedMachineResponse,
+    VendorMachineDetailResponse, VendorMachineListItemResponse, VendorPaginatedMachineResponse,
 )
 from app.services.storage_service import (
-    upload_machine_image, delete_storage_file, upload_machine_document, get_signed_url
+    upload_machine_image, delete_storage_file, upload_machine_document, get_signed_url,
+    PRIVATE_VERIFICATION_BUCKET,
 )
 from app.services.email_service import send_listing_created_email, send_enquiry_reply_email
 from app.services.notification_service import create_notification, NotificationType
 from app.core.rate_limiter import limiter, get_authenticated_user_key
 from app.config import settings
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _reconcile_orphan_document(doc_id: uuid.UUID, storage_path: str) -> None:
+    """Best-effort reconciliation when document commit outcome was uncertain."""
+    try:
+        async with AsyncSessionLocal() as check_db:
+            exists = (
+                await check_db.execute(select(MachineDocument.id).where(MachineDocument.id == doc_id))
+            ).scalar_one_or_none()
+        if not exists:
+            await asyncio.to_thread(delete_storage_file, storage_path, PRIVATE_VERIFICATION_BUCKET)
+    except Exception as exc:
+        logger.error(f"Orphan document reconciliation failed for {storage_path}: {exc}")
+
+
+async def _acquire_equipment_locks(
+    db: DBSession,
+    registration_number: Optional[str],
+    machine_serial_no: Optional[str],
+    chassis_number: Optional[str],
+) -> None:
+    """
+    Acquire deterministic PostgreSQL transaction-scoped advisory locks for normalized
+    equipment identifiers so concurrent creates/reactivations serialize conflict detection.
+    """
+    keys = []
+    for prefix, val in (
+        ("reg", normalize_equipment_identifier(registration_number)),
+        ("sr", normalize_equipment_identifier(machine_serial_no)),
+        ("ch", normalize_equipment_identifier(chassis_number)),
+    ):
+        if val:
+            keys.append(f"{prefix}:{val}")
+    if not keys:
+        return
+    try:
+        bind = db.get_bind()
+        if not bind or bind.dialect.name != "postgresql":
+            return
+    except Exception:
+        return
+
+    for k in sorted(set(keys)):
+        digest = hashlib.blake2b(k.encode("utf-8"), digest_size=8).digest()
+        lock_id = int.from_bytes(digest, byteorder="big", signed=True)
+        await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_id})
 
 
 def _ensure_company_listing_permission(current_user: User) -> None:
@@ -76,10 +128,11 @@ async def find_conflicting_active_machine(
     exclude_machine_id: Optional[uuid.UUID] = None,
 ) -> Optional[Machine]:
     """
-    Find an active or pending listing owned by a DIFFERENT user/company matching the same
-    registration_number, machine_serial_no, or chassis_number.
-    Inactive listings (paused, unavailable, expired, rejected, deleted) are ignored so
-    reactivation of previously inactive equipment is allowed.
+    Find an active or pending-review listing owned by a DIFFERENT user/company matching the
+    same registration_number, machine_serial_no, or chassis_number.
+    Note: All `pending` listings reserve the identifier while awaiting Admin review
+    (regardless of `expires_at`), whereas paused, rejected, deleted, or expired `approved`
+    listings do not reserve it so reactivation is permitted.
     """
     norm_reg = normalize_equipment_identifier(registration_number)
     norm_sr = normalize_equipment_identifier(machine_serial_no)
@@ -162,7 +215,7 @@ async def check_duplicate_equipment(
 
 
 # ── GET /vendor/listings ───────────────────────────────────────
-@router.get("/listings", response_model=PaginatedMachineResponse)
+@router.get("/listings", response_model=VendorPaginatedMachineResponse)
 @limiter.limit(settings.RATE_LIMIT_AUTHENTICATED, key_func=get_authenticated_user_key)
 async def get_vendor_listings(
     request: Request,
@@ -172,7 +225,7 @@ async def get_vendor_listings(
     per_page: int = Query(20, ge=1, le=50),
     status_filter: Optional[str] = None,
 ):
-    """Return all listings for the authenticated vendor."""
+    """Return all listings for the authenticated vendor (or approved company members)."""
     offset = (page - 1) * per_page
     stmt = (
         select(Machine)
@@ -206,7 +259,7 @@ async def get_vendor_listings(
         primary_img = next((img for img in m.images if img.is_primary), None)
         if not primary_img and m.images:
             primary_img = m.images[0]
-        items.append(MachineListItemResponse(
+        items.append(VendorMachineListItemResponse(
             id=str(m.id), slug=m.slug, title=m.title,
             make=m.make, model=m.model,
             year_of_manufacture=m.year_of_manufacture,
@@ -241,14 +294,14 @@ async def get_vendor_listings(
             vendor_name="",
         ))
 
-    return PaginatedMachineResponse(
+    return VendorPaginatedMachineResponse(
         results=items, total=total, page=page,
         per_page=per_page, total_pages=math.ceil(total / per_page) if total else 0,
     )
 
 
 # ── POST /vendor/listings ──────────────────────────────────────
-@router.post("/listings", response_model=MachineDetailResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/listings", response_model=VendorMachineDetailResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit(settings.RATE_LIMIT_AUTHENTICATED, key_func=get_authenticated_user_key)
 async def create_listing(
     request: Request,
@@ -312,6 +365,13 @@ async def create_listing(
             detail="Serial plate photo is required for non-registrable equipment.",
         )
 
+    # Serialize concurrent duplicate checks across requests with matching identifiers
+    await _acquire_equipment_locks(
+        db,
+        payload.registration_number,
+        payload.machine_serial_no,
+        payload.chassis_number,
+    )
     # Check if an active or pending listing for the same equipment already exists under another user/company
     conflicting_machine = await find_conflicting_active_machine(
         db=db,
@@ -444,7 +504,7 @@ async def get_previous_terms(
 
 
 # ── GET /vendor/listings/{listing_id} ─────────────────────────
-@router.get("/listings/{listing_id}", response_model=MachineDetailResponse)
+@router.get("/listings/{listing_id}", response_model=VendorMachineDetailResponse)
 @limiter.limit(settings.RATE_LIMIT_AUTHENTICATED, key_func=get_authenticated_user_key)
 async def get_vendor_listing(
     request: Request,
@@ -495,11 +555,14 @@ async def update_listing(
     update_data = payload.model_dump(exclude_unset=True)
 
     if "serial_plate_photo_url" in update_data and update_data["serial_plate_photo_url"]:
-        allowed_prefixes = [f"admin_verification/{current_user.id}/", f"admin_verification/{machine.vendor_id}/"]
         raw_val = update_data["serial_plate_photo_url"].strip()
-        matched_prefix = next((p for p in allowed_prefixes if p in raw_val or raw_val.startswith(p)), None)
-        if matched_prefix:
-            update_data["serial_plate_photo_url"] = raw_val[raw_val.index(matched_prefix):].split("?")[0]
+        user_prefix = f"admin_verification/{current_user.id}/"
+        existing_plate = machine.serial_plate_photo_url
+        if user_prefix in raw_val or raw_val.startswith(user_prefix):
+            update_data["serial_plate_photo_url"] = raw_val[raw_val.index(user_prefix):].split("?")[0]
+        elif existing_plate and (existing_plate in raw_val or raw_val.split("?")[0] == existing_plate):
+            # Allow resending the exact unchanged plate path (including when uploaded by an approved teammate)
+            update_data["serial_plate_photo_url"] = existing_plate
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -549,6 +612,12 @@ async def update_listing(
 
     # Re-check duplicate active equipment conflict if identifiers were touched
     if any(f in update_data for f in ("registration_number", "machine_serial_no", "chassis_number")):
+        await _acquire_equipment_locks(
+            db,
+            machine.registration_number,
+            machine.machine_serial_no,
+            machine.chassis_number,
+        )
         conflict = await find_conflicting_active_machine(
             db=db,
             registration_number=machine.registration_number,
@@ -607,6 +676,12 @@ async def toggle_listing_availability(
         machine.status = MachineStatus.paused
         machine.availability = False
     elif machine.status in [MachineStatus.paused, MachineStatus.approved]:
+        await _acquire_equipment_locks(
+            db,
+            machine.registration_number,
+            machine.machine_serial_no,
+            machine.chassis_number,
+        )
         conflict = await find_conflicting_active_machine(
             db=db,
             registration_number=machine.registration_number,
@@ -664,12 +739,20 @@ async def reactivate_vendor_listing(
     machine = result.scalar_one_or_none()
     if not machine:
         raise HTTPException(status_code=404, detail="Listing not found or access denied")
+    if machine.status == MachineStatus.deleted:
+        raise HTTPException(status_code=400, detail="Deleted listings cannot be reactivated.")
 
     from datetime import datetime, timezone, timedelta
     now = datetime.now(timezone.utc)
     validity_days = getattr(settings, "LISTING_VALIDITY_DAYS", 30)
 
     # Reactivate listing (allowed cleanly if no competing active listing exists)
+    await _acquire_equipment_locks(
+        db,
+        machine.registration_number,
+        machine.machine_serial_no,
+        machine.chassis_number,
+    )
     conflict = await find_conflicting_active_machine(
         db=db,
         registration_number=machine.registration_number,
@@ -679,6 +762,10 @@ async def reactivate_vendor_listing(
         company_id=getattr(current_user, "company_id", None),
         exclude_machine_id=machine.id,
     )
+
+    was_rejected = machine.status == MachineStatus.rejected
+    if was_rejected:
+        machine.rejection_reason = None
 
     machine.availability = True
     machine.expires_at = now + timedelta(days=validity_days)
@@ -696,10 +783,9 @@ async def reactivate_vendor_listing(
         machine.duplicate_of_machine_id = None
         if machine.status in [MachineStatus.paused, MachineStatus.approved]:
             machine.status = MachineStatus.approved
-        elif machine.status == MachineStatus.rejected:
+        elif was_rejected:
             # Re-submit for review
             machine.status = MachineStatus.pending
-            machine.rejection_reason = None
         msg_text = f"Listing '{machine.title}' has been successfully reactivated."
 
     await db.commit()
@@ -722,6 +808,7 @@ async def reactivate_vendor_listing(
 async def upload_listing_document(
     request: Request,
     listing_id: str,
+    background_tasks: BackgroundTasks,
     current_user: VendorUser,
     db: DBSession,
     file: UploadFile = File(...),
@@ -753,7 +840,21 @@ async def upload_listing_document(
         original_filename=orig_name,
     )
     db.add(doc)
-    await db.commit()
+    try:
+        await db.commit()
+    except SQLAlchemyError as db_err:
+        try:
+            await db.rollback()
+            await asyncio.to_thread(delete_storage_file, storage_path, PRIVATE_VERIFICATION_BUCKET)
+        except Exception:
+            background_tasks.add_task(_reconcile_orphan_document, doc.id, storage_path)
+        logger.error(f"DB error saving MachineDocument for machine {machine.id}: {db_err}")
+        raise HTTPException(status_code=500, detail="Failed to save document metadata. Please try again.")
+    except Exception as exc:
+        background_tasks.add_task(_reconcile_orphan_document, doc.id, storage_path)
+        logger.error(f"Uncertain commit outcome saving MachineDocument for machine {machine.id}: {exc}")
+        raise HTTPException(status_code=500, detail="Failed to save document metadata. Please try again.")
+
     await db.refresh(doc)
 
     return {
@@ -1233,20 +1334,26 @@ async def list_company_users(
 
     comp_res = await db.execute(select(Company).where(Company.id == company_id))
     company = comp_res.scalar_one_or_none()
-    members_res = await db.execute(
-        select(User).where(User.company_id == company_id).order_by(User.is_company_primary.desc(), User.created_at.asc())
-    )
-    members = members_res.scalars().all()
+    is_primary = bool(getattr(current_user, "is_company_primary", False))
+    is_approved = bool(getattr(current_user, "company_approved", False))
+    entitled_for_roster = is_primary and is_approved
+
+    members = []
+    if entitled_for_roster:
+        members_res = await db.execute(
+            select(User).where(User.company_id == company_id).order_by(User.is_company_primary.desc(), User.created_at.asc())
+        )
+        members = members_res.scalars().all()
 
     return {
         "has_company": True,
-        "is_primary": bool(getattr(current_user, "is_company_primary", True)),
-        "company_approved": bool(getattr(current_user, "company_approved", True)),
+        "is_primary": is_primary,
+        "company_approved": is_approved,
         "company": {
             "id": str(company.id),
             "name": company.name,
-            "gstin": company.gstin,
-            "pan": company.pan,
+            "gstin": company.gstin if entitled_for_roster else None,
+            "pan": company.pan if entitled_for_roster else None,
         } if company else None,
         "members": [
             {
@@ -1292,16 +1399,17 @@ async def approve_company_user(
     member.company_approved_by = current_user.id
 
     try:
-        await create_notification(
-            db,
-            user_id=member.id,
-            type=NotificationType.approved,
-            title="Company Access Approved",
-            body=f"{current_user.full_name} approved your Additional User account. You can now post and edit company listings.",
-            link="/dashboard/vendor/listings",
-        )
-    except Exception:
-        pass
+        async with db.begin_nested():
+            await create_notification(
+                db,
+                user_id=member.id,
+                type=NotificationType.approved,
+                title="Company Access Approved",
+                body=f"{current_user.full_name} approved your Additional User account. You can now post and edit company listings.",
+                link="/dashboard/vendor/listings",
+            )
+    except Exception as notify_err:
+        logger.warning(f"Failed to create approval notification for {member.id}: {notify_err}")
 
     await db.commit()
     return {"message": f"{member.full_name} has been approved to post and edit company listings."}
@@ -1334,16 +1442,17 @@ async def revoke_company_user(
 
     member.company_approved = False
     try:
-        await create_notification(
-            db,
-            user_id=member.id,
-            type=NotificationType.system,
-            title="Company Listing Access Revoked",
-            body=f"{current_user.full_name} paused your permission to post or edit company equipment listings.",
-            link="/dashboard/vendor/listings",
-        )
-    except Exception:
-        pass
+        async with db.begin_nested():
+            await create_notification(
+                db,
+                user_id=member.id,
+                type=NotificationType.system,
+                title="Company Listing Access Revoked",
+                body=f"{current_user.full_name} paused your permission to post or edit company equipment listings.",
+                link="/dashboard/vendor/listings",
+            )
+    except Exception as notify_err:
+        logger.warning(f"Failed to create revocation notification for {member.id}: {notify_err}")
 
     await db.commit()
     return {"message": f"Listing permissions paused for {member.full_name}."}

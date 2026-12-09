@@ -85,11 +85,13 @@ export function AccountRequestForm() {
     const cleaned = normalizeTaxId(watchedTaxId);
     if (!cleaned || (cleaned.length !== 10 && cleaned.length !== 15)) {
       setCompanyPrompt(null);
+      setCheckingCompany(false);
       return;
     }
     const validation = validateOptionalGstinOrPan(cleaned);
     if (!validation.valid) {
       setCompanyPrompt(null);
+      setCheckingCompany(false);
       return;
     }
 

@@ -333,10 +333,11 @@ export function TermSheetFormStep({
 
             {/* Routine Maintenance Scope */}
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+              <label htmlFor="rental-maintenance-scope" className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                 <Wrench className="h-3.5 w-3.5 text-primary" /> Routine Maintenance Scope
               </label>
               <select
+                id="rental-maintenance-scope"
                 value={rentalTerms.maintenance_scope || "vendor_scope"}
                 onChange={(e) => updateRental("maintenance_scope", e.target.value)}
                 className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"

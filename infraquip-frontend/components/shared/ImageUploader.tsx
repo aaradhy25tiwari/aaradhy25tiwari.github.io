@@ -219,21 +219,23 @@ export function ImageUploader({ machineId, existingImages, onImagesChange }: Ima
               e.target.value = ""; // Reset so same file can be re-selected
             }}
           />
-          <input
-            ref={blurInputRef}
-            type="file"
-            accept={ALLOWED_TYPES.join(",")}
-            className="hidden"
-            onChange={(e) => {
-              const selected = e.target.files?.[0];
-              if (selected) {
-                setBlurTargetFile(selected);
-              }
-              e.target.value = "";
-            }}
-          />
         </div>
       )}
+
+      <input
+        ref={blurInputRef}
+        type="file"
+        accept={ALLOWED_TYPES.join(",")}
+        className="hidden"
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => {
+          const selected = e.target.files?.[0];
+          if (selected) {
+            setBlurTargetFile(selected);
+          }
+          e.target.value = "";
+        }}
+      />
 
       <ImageBlurModal
         file={blurTargetFile}

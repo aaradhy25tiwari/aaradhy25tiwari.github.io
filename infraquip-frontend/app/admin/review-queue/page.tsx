@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2, CheckCircle, XCircle, Eye, AlertTriangle, ShieldCheck, FileText, ExternalLink } from "lucide-react";
 import apiClient from "@/lib/api/client";
@@ -70,23 +70,26 @@ export default function AdminReviewQueuePage() {
   const queryClient = useQueryClient();
   const [rejectId, setRejectId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
-  const [previewMachine, setPreviewMachine] = useState<PendingMachine | null>(null);
+  const [previewMachineId, setPreviewMachineId] = useState<string | null>(null);
   const [ownershipModalMachine, setOwnershipModalMachine] = useState<PendingMachine | null>(null);
   const [ownershipNote, setOwnershipNote] = useState("");
   const [queueToast, setQueueToast] = useState<string | null>(null);
+  const ownershipSessionRef = useRef(0);
 
   const requestDocsMutation = useMutation({
-    mutationFn: async ({ id, note }: { id: string; note: string }) => {
+    mutationFn: async ({ id, note }: { id: string; note: string; sessionId: number }) => {
       const { data } = await apiClient.post<{ message: string }>(`/admin/review-queue/${id}/request-ownership-docs`, {
         note: note || undefined,
       });
       return data;
     },
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
       queryClient.invalidateQueries({ queryKey: ["admin-review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["admin-machines"] });
-      setOwnershipModalMachine(null);
-      setOwnershipNote("");
+      if (variables.sessionId === ownershipSessionRef.current) {
+        setOwnershipModalMachine(null);
+        setOwnershipNote("");
+      }
       setQueueToast(res.message || "Ownership document request sent to both parties.");
       setTimeout(() => setQueueToast(null), 5000);
     },
@@ -101,6 +104,10 @@ export default function AdminReviewQueuePage() {
   });
 
   const machines = data?.results ?? [];
+  const previewMachine = useMemo(
+    () => (previewMachineId ? machines.find((m) => m.id === previewMachineId) ?? null : null),
+    [machines, previewMachineId]
+  );
 
   const approveMutation = useMutation({
     mutationFn: async (machineId: string) => {
@@ -110,7 +117,7 @@ export default function AdminReviewQueuePage() {
       queryClient.invalidateQueries({ queryKey: ["admin-review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["admin-machines"] });
       queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
-      setPreviewMachine(null);
+      setPreviewMachineId(null);
     },
   });
 
@@ -124,7 +131,7 @@ export default function AdminReviewQueuePage() {
       queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
       setRejectId(null);
       setRejectionReason("");
-      setPreviewMachine(null);
+      setPreviewMachineId(null);
     },
   });
 
@@ -240,7 +247,7 @@ export default function AdminReviewQueuePage() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={() => setPreviewMachine(machine)}
+                  onClick={() => setPreviewMachineId(machine.id)}
                   className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs font-medium transition hover:bg-muted"
                 >
                   <Eye className="h-3.5 w-3.5" /> Preview & Master Options
@@ -322,7 +329,7 @@ export default function AdminReviewQueuePage() {
       </Dialog>
 
       {/* Preview & Master Catalog Options Modal */}
-      <Dialog open={!!previewMachine} onOpenChange={(o) => { if (!o) { setPreviewMachine(null); setMasterSuccessMsg(null); } }}>
+      <Dialog open={!!previewMachine} onOpenChange={(o) => { if (!o) { setPreviewMachineId(null); setMasterSuccessMsg(null); } }}>
         <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
           {previewMachine && (
             <>
@@ -431,6 +438,7 @@ export default function AdminReviewQueuePage() {
                           <button
                             type="button"
                             onClick={() => {
+                              ownershipSessionRef.current += 1;
                               setOwnershipModalMachine(previewMachine);
                               setOwnershipNote(previewMachine.ownership_docs_note || "");
                             }}
@@ -613,13 +621,25 @@ export default function AdminReviewQueuePage() {
       </Dialog>
 
       {/* Request Ownership Documents Modal */}
-      <Dialog open={!!ownershipModalMachine} onOpenChange={(o) => !o && setOwnershipModalMachine(null)}>
+      <Dialog
+        open={!!ownershipModalMachine}
+        onOpenChange={(o) => {
+          if (!o) {
+            ownershipSessionRef.current += 1;
+            setOwnershipModalMachine(null);
+          }
+        }}
+      >
         <DialogContent>
           {ownershipModalMachine && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                requestDocsMutation.mutate({ id: ownershipModalMachine.id, note: ownershipNote });
+                requestDocsMutation.mutate({
+                  id: ownershipModalMachine.id,
+                  note: ownershipNote,
+                  sessionId: ownershipSessionRef.current,
+                });
               }}
             >
               <DialogHeader>
@@ -641,7 +661,10 @@ export default function AdminReviewQueuePage() {
               <DialogFooter>
                 <button
                   type="button"
-                  onClick={() => setOwnershipModalMachine(null)}
+                  onClick={() => {
+                    ownershipSessionRef.current += 1;
+                    setOwnershipModalMachine(null);
+                  }}
                   className="rounded-xl px-4 py-2 text-sm font-medium hover:bg-muted"
                 >
                   Cancel

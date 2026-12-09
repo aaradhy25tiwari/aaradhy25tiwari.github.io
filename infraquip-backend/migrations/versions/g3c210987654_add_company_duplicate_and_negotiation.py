@@ -5,8 +5,11 @@ Revises: f2b109876543
 Create Date: 2026-12-08 16:30:00.000000
 
 """
+import uuid
+import re
 from typing import Sequence, Union
 from alembic import op
+from sqlalchemy import text
 
 revision: str = 'g3c210987654'
 down_revision: Union[str, None] = 'f2b109876543'
@@ -37,6 +40,85 @@ def upgrade() -> None:
     op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS company_approved_at TIMESTAMPTZ;")
     op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS company_approved_by UUID;")
     op.execute("CREATE INDEX IF NOT EXISTS idx_users_company_id ON users (company_id);")
+
+    # Backfill companies & primary/additional memberships chronologically so each company's
+    # earliest user is processed first as primary before any additional users sharing GSTIN/PAN.
+    conn = op.get_bind()
+    rows = conn.execute(text("""
+        SELECT
+            u.id,
+            u.created_at,
+            u.full_name,
+            COALESCE(NULLIF(TRIM(vp.gstin), ''), NULLIF(TRIM(bp.gstin), '')) AS raw_gstin,
+            COALESCE(NULLIF(TRIM(vp.pan), ''), NULLIF(TRIM(bp.pan), '')) AS raw_pan,
+            COALESCE(NULLIF(TRIM(vp.company_name), ''), NULLIF(TRIM(bp.company_name), ''), u.full_name) AS comp_name,
+            COALESCE(vp.city, bp.city) AS comp_city,
+            COALESCE(vp.state, bp.state) AS comp_state
+        FROM users u
+        LEFT JOIN vendor_profiles vp ON vp.user_id = u.id
+        LEFT JOIN broker_profiles bp ON bp.user_id = u.id
+        WHERE COALESCE(NULLIF(TRIM(vp.gstin), ''), NULLIF(TRIM(bp.gstin), ''), NULLIF(TRIM(vp.pan), ''), NULLIF(TRIM(bp.pan), '')) IS NOT NULL
+        ORDER BY u.created_at ASC, u.id ASC
+    """)).fetchall()
+
+    for r in rows:
+        gstin = re.sub(r"\s+", "", r.raw_gstin).upper() if r.raw_gstin else None
+        pan = re.sub(r"\s+", "", r.raw_pan).upper() if r.raw_pan else None
+        if gstin and len(gstin) == 15 and not pan:
+            pan = gstin[2:12]
+        if not gstin and not pan:
+            continue
+
+        comp = None
+        if gstin:
+            comp = conn.execute(
+                text("SELECT id, gstin, pan FROM companies WHERE gstin = :g LIMIT 1"),
+                {"g": gstin},
+            ).fetchone()
+        if not comp and pan:
+            comp = conn.execute(
+                text("SELECT id, gstin, pan FROM companies WHERE pan = :p LIMIT 1"),
+                {"p": pan},
+            ).fetchone()
+
+        if not comp:
+            comp_id = uuid.uuid4()
+            conn.execute(
+                text("""
+                    INSERT INTO companies (id, name, gstin, pan, city, state, is_verified, created_at, updated_at)
+                    VALUES (:id, :name, :gstin, :pan, :city, :state, FALSE, NOW(), NOW())
+                """),
+                {
+                    "id": comp_id,
+                    "name": (r.comp_name or r.full_name or "Company")[:300],
+                    "gstin": gstin,
+                    "pan": pan,
+                    "city": r.comp_city,
+                    "state": r.comp_state,
+                },
+            )
+            has_primary = False
+        else:
+            comp_id = comp.id
+            if gstin and not comp.gstin:
+                conn.execute(text("UPDATE companies SET gstin = :g WHERE id = :cid"), {"g": gstin, "cid": comp_id})
+            if pan and not comp.pan:
+                conn.execute(text("UPDATE companies SET pan = :p WHERE id = :cid"), {"p": pan, "cid": comp_id})
+            has_primary = conn.execute(
+                text("SELECT 1 FROM users WHERE company_id = :cid AND is_company_primary = TRUE LIMIT 1"),
+                {"cid": comp_id},
+            ).fetchone() is not None
+
+        if not has_primary:
+            conn.execute(
+                text("UPDATE users SET company_id = :cid, is_company_primary = TRUE, company_approved = TRUE WHERE id = :uid AND company_id IS NULL"),
+                {"cid": comp_id, "uid": r.id},
+            )
+        else:
+            conn.execute(
+                text("UPDATE users SET company_id = :cid, is_company_primary = FALSE, company_approved = TRUE WHERE id = :uid AND company_id IS NULL"),
+                {"cid": comp_id, "uid": r.id},
+            )
 
     op.execute("ALTER TABLE machines ADD COLUMN IF NOT EXISTS is_duplicate_flag BOOLEAN NOT NULL DEFAULT FALSE;")
     op.execute("ALTER TABLE machines ADD COLUMN IF NOT EXISTS duplicate_of_machine_id UUID REFERENCES machines(id) ON DELETE SET NULL;")

@@ -212,7 +212,7 @@ export function ListingForm({ machine }: ListingFormProps) {
   const [savedId, setSavedId] = useState<string | null>(machine?.id ?? null);
   const [saveAction, setSaveAction] = useState<"photos" | "finish">("photos");
   const [draftSaved, setDraftSaved] = useState(false);
-  const [availableDraft, setAvailableDraft] = useState<Partial<FormData> | null>(null);
+  const [availableDraft, setAvailableDraft] = useState<(Partial<FormData> & { rental_term_sheet?: RentalTermSheet | null; sale_term_sheet?: SaleTermSheet | null }) | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -811,7 +811,10 @@ export function ListingForm({ machine }: ListingFormProps) {
     try {
       const raw = localStorage.getItem(DRAFT_KEY);
       if (raw) {
-        const draft = JSON.parse(raw) as Partial<FormData>;
+        const draft = JSON.parse(raw) as Partial<FormData> & {
+          rental_term_sheet?: RentalTermSheet | null;
+          sale_term_sheet?: SaleTermSheet | null;
+        };
         const hasData = !!(
           draft.title?.trim() ||
           draft.make?.trim() ||
@@ -830,7 +833,10 @@ export function ListingForm({ machine }: ListingFormProps) {
     } catch { /* ignore */ }
   }, [isEditing]);
 
-  const restoreDraft = (draft: Partial<FormData>) => {
+  const restoreDraft = (draft: Partial<FormData> & {
+    rental_term_sheet?: RentalTermSheet | null;
+    sale_term_sheet?: SaleTermSheet | null;
+  }) => {
     if (draft.rental_price_hourly) setSelectedDuration("hourly");
     else if (draft.rental_price_daily) setSelectedDuration("daily");
     else if (draft.rental_price_weekly) setSelectedDuration("weekly");
@@ -864,7 +870,9 @@ export function ListingForm({ machine }: ListingFormProps) {
         setCustomModel(draft.model);
       }
     }
-    reset({ ...EMPTY_FORM_VALUES, ...draft, listing_type: "rent" });
+    reset({ ...EMPTY_FORM_VALUES, ...draft, listing_type: draft.listing_type || "rent" });
+    setRentalTerms(draft.rental_term_sheet ?? null);
+    setSaleTerms(draft.sale_term_sheet ?? null);
     setAvailableDraft(null);
     setFeedbackMessage("Draft restored");
     setTimeout(() => setFeedbackMessage(null), 3000);
@@ -900,14 +908,21 @@ export function ListingForm({ machine }: ListingFormProps) {
 
     autosaveTimer.current = setTimeout(() => {
       try {
-        localStorage.setItem(DRAFT_KEY, JSON.stringify(allValues));
+        localStorage.setItem(
+          DRAFT_KEY,
+          JSON.stringify({
+            ...allValues,
+            rental_term_sheet: rentalTerms,
+            sale_term_sheet: saleTerms,
+          })
+        );
         setDraftSaved(true);
         setTimeout(() => setDraftSaved(false), 2000);
       } catch { /* ignore */ }
     }, 2000);
     return () => { if (autosaveTimer.current) clearTimeout(autosaveTimer.current); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(allValues), isEditing, step]);
+  }, [JSON.stringify(allValues), JSON.stringify(rentalTerms), JSON.stringify(saleTerms), isEditing, step]);
 
   // Load categories
   useEffect(() => {
@@ -1108,6 +1123,8 @@ export function ListingForm({ machine }: ListingFormProps) {
     setCustomMake("");
     setSelectedModel("");
     setCustomModel("");
+    setRentalTerms(null);
+    setSaleTerms(null);
     reset(EMPTY_FORM_VALUES);
     setStep(0);
     setFeedbackMessage("Draft discarded");
@@ -1924,9 +1941,10 @@ export function ListingForm({ machine }: ListingFormProps) {
                                 <div className="grid grid-cols-2 gap-1.5">
                                   <button
                                     type="button"
+                                    disabled={Boolean(item.disabled)}
                                     onClick={() => item.onToggle(true)}
                                     className={cn(
-                                      "rounded-md px-2 py-1 text-[11px] font-medium border transition cursor-pointer",
+                                      "rounded-md px-2 py-1 text-[11px] font-medium border transition cursor-pointer disabled:cursor-not-allowed",
                                       item.isVendor
                                         ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold"
                                         : "border-border bg-muted/30 text-muted-foreground hover:bg-muted"
@@ -1936,9 +1954,10 @@ export function ListingForm({ machine }: ListingFormProps) {
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={Boolean(item.disabled)}
                                     onClick={() => item.onToggle(false)}
                                     className={cn(
-                                      "rounded-md px-2 py-1 text-[11px] font-medium border transition cursor-pointer",
+                                      "rounded-md px-2 py-1 text-[11px] font-medium border transition cursor-pointer disabled:cursor-not-allowed",
                                       !item.isVendor
                                         ? "border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold"
                                         : "border-border bg-muted/30 text-muted-foreground hover:bg-muted"

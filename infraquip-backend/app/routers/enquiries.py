@@ -3,6 +3,7 @@ Enquiries Router — Customer creates enquiry, both parties message
 """
 import uuid
 import re
+import math
 import secrets
 import string
 import logging
@@ -12,7 +13,7 @@ from fastapi import APIRouter, HTTPException, status, BackgroundTasks, Request
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload, joinedload
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.deps import CurrentUser, OptionalUser, DBSession
 from app.models.user import UserRole
@@ -47,11 +48,11 @@ def extract_listed_rates(machine) -> Optional[dict]:
     if not machine:
         return None
     return {
-        "rental_price_hourly": float(machine.rental_price_hourly) if machine.rental_price_hourly else None,
-        "rental_price_daily": float(machine.rental_price_daily) if machine.rental_price_daily else None,
-        "rental_price_weekly": float(machine.rental_price_weekly) if machine.rental_price_weekly else None,
-        "rental_price_monthly": float(machine.rental_price_monthly) if machine.rental_price_monthly else None,
-        "purchase_price": float(machine.purchase_price) if machine.purchase_price else None,
+        "rental_price_hourly": float(machine.rental_price_hourly) if machine.rental_price_hourly is not None else None,
+        "rental_price_daily": float(machine.rental_price_daily) if machine.rental_price_daily is not None else None,
+        "rental_price_weekly": float(machine.rental_price_weekly) if machine.rental_price_weekly is not None else None,
+        "rental_price_monthly": float(machine.rental_price_monthly) if machine.rental_price_monthly is not None else None,
+        "purchase_price": float(machine.purchase_price) if machine.purchase_price is not None else None,
         "contact_for_price": bool(machine.contact_for_price),
         "is_negotiable": bool(getattr(machine, "is_negotiable", False)),
         "rental_term_sheet": getattr(machine, "rental_term_sheet", None),
@@ -64,6 +65,37 @@ def _generate_enquiry_number() -> str:
     date_part = datetime.utcnow().strftime("%Y%m%d")
     rand_part = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(5))
     return f"ENQ-{date_part}-{rand_part}"
+
+
+def _queue_reply_email(
+    background_tasks: BackgroundTasks,
+    enquiry: Enquiry,
+    sender,
+    is_sender_vendor: bool,
+    message_preview: str,
+    sender_fallback_name: Optional[str] = None,
+) -> None:
+    """Queue an automated reply/offer email notification to the enquiry counterparty."""
+    recipient = enquiry.customer if is_sender_vendor else enquiry.vendor
+    if not recipient or not recipient.email:
+        return
+    base_origin = settings.effective_frontend_url or (
+        settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000"
+    )
+    role_val = recipient.role.value if hasattr(recipient.role, "value") else str(recipient.role)
+    dash_role = "vendor" if role_val == "vendor" else ("broker" if role_val == "broker" else "customer")
+    thread_url = f"{base_origin}/dashboard/{dash_role}/enquiries/{enquiry.id}"
+    fallback_sender = sender_fallback_name or ("Vendor Partner" if is_sender_vendor else "Customer")
+    background_tasks.add_task(
+        send_enquiry_reply_email,
+        recipient.email,
+        recipient.full_name or "Partner",
+        sender.full_name or fallback_sender,
+        enquiry.machine.title if enquiry.machine else "Equipment Enquiry",
+        message_preview,
+        thread_url,
+        enquiry_number=enquiry.enquiry_number,
+    )
 
 
 class EnquiryCreateRequest(BaseModel):
@@ -105,11 +137,18 @@ class MessageCreateRequest(BaseModel):
 
 
 class CounterOfferCreateRequest(BaseModel):
-    proposed_rate: float = Field(gt=0)
+    proposed_rate: float = Field(gt=0, le=1_000_000_000, allow_inf_nan=False)
     rate_unit: Literal["hourly", "daily", "weekly", "monthly", "sale"] = "daily"
     duration_value: Optional[int] = Field(None, ge=1)
     duration_unit: Optional[str] = Field(None, max_length=20)
     terms_note: Optional[str] = Field(None, max_length=1000)
+
+    @field_validator("proposed_rate")
+    @classmethod
+    def check_proposed_rate_finite(cls, v: float) -> float:
+        if not math.isfinite(v) or v <= 0 or v > 1_000_000_000:
+            raise ValueError("proposed_rate must be finite, greater than 0, and at most 1,000,000,000.")
+        return v
 
 
 class CounterOfferRespondRequest(BaseModel):
@@ -265,7 +304,7 @@ async def create_enquiry(
                     required_duration_days=duration_days,
                     location_of_use=payload.location_of_use,
                     pincode=payload.pincode,
-                    message=payload.message,
+                    message=sanitize_contact_info(payload.message) if payload.message else None,
                     status=EnquiryStatus.pending,
                 )
                 db.add(enquiry)
@@ -553,22 +592,7 @@ async def send_message(
 
     # Automate email reply notification to counterparty
     is_sender_vendor = str(enquiry.vendor_id) == str(current_user.id)
-    recipient = enquiry.customer if is_sender_vendor else enquiry.vendor
-    if recipient and recipient.email:
-        base_origin = settings.effective_frontend_url or (settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000")
-        role_val = recipient.role.value if hasattr(recipient.role, "value") else str(recipient.role)
-        dash_role = "vendor" if role_val == "vendor" else ("broker" if role_val == "broker" else "customer")
-        thread_url = f"{base_origin}/dashboard/{dash_role}/enquiries/{enquiry.id}"
-        background_tasks.add_task(
-            send_enquiry_reply_email,
-            recipient.email,
-            recipient.full_name or "Partner",
-            current_user.full_name or ("Vendor Partner" if is_sender_vendor else "Customer"),
-            enquiry.machine.title if enquiry.machine else "Equipment Enquiry",
-            safe_text,
-            thread_url,
-            enquiry_number=enquiry.enquiry_number,
-        )
+    _queue_reply_email(background_tasks, enquiry, current_user, is_sender_vendor, safe_text)
 
     return {"id": str(msg.id), "message": "Message sent.", "message_text": safe_text}
 
@@ -589,6 +613,7 @@ async def submit_counter_offer(
         select(Enquiry)
         .options(joinedload(Enquiry.customer), joinedload(Enquiry.vendor), joinedload(Enquiry.machine))
         .where(Enquiry.id == uuid.UUID(enquiry_id))
+        .with_for_update(of=Enquiry)
     )
     enquiry = result.scalar_one_or_none()
     if not enquiry:
@@ -596,12 +621,16 @@ async def submit_counter_offer(
 
     if str(enquiry.customer_id) != str(current_user.id) and str(enquiry.vendor_id) != str(current_user.id):
         raise HTTPException(status_code=403, detail="Access denied")
+    if enquiry.status == EnquiryStatus.closed:
+        raise HTTPException(status_code=400, detail="Enquiry is closed.")
 
     is_vendor = str(enquiry.vendor_id) == str(current_user.id)
     sender_role = "vendor" if is_vendor else "customer"
     safe_note = sanitize_contact_info(payload.terms_note) if payload.terms_note else None
 
     existing_offers = list(getattr(enquiry, "negotiation_offers", None) or [])
+    if any(off.get("status") == "accepted" for off in existing_offers):
+        raise HTTPException(status_code=400, detail="An offer on this enquiry has already been accepted.")
     # Mark any previous pending offers as superseded when a new counter offer is submitted
     updated_offers = []
     for off in existing_offers:
@@ -642,22 +671,14 @@ async def submit_counter_offer(
 
     await db.commit()
 
-    recipient = enquiry.customer if is_vendor else enquiry.vendor
-    if recipient and recipient.email:
-        base_origin = settings.effective_frontend_url or (settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000")
-        role_val = recipient.role.value if hasattr(recipient.role, "value") else str(recipient.role)
-        dash_role = "vendor" if role_val == "vendor" else ("broker" if role_val == "broker" else "customer")
-        thread_url = f"{base_origin}/dashboard/{dash_role}/enquiries/{enquiry.id}"
-        background_tasks.add_task(
-            send_enquiry_reply_email,
-            recipient.email,
-            recipient.full_name or "Partner",
-            current_user.full_name or sender_role.title(),
-            enquiry.machine.title if enquiry.machine else "Equipment Enquiry",
-            summary_text,
-            thread_url,
-            enquiry_number=enquiry.enquiry_number,
-        )
+    _queue_reply_email(
+        background_tasks,
+        enquiry,
+        current_user,
+        is_vendor,
+        summary_text,
+        sender_fallback_name=sender_role.title(),
+    )
 
     return {"offer": new_offer, "negotiation_offers": updated_offers}
 
@@ -679,6 +700,7 @@ async def respond_counter_offer(
         select(Enquiry)
         .options(joinedload(Enquiry.customer), joinedload(Enquiry.vendor), joinedload(Enquiry.machine))
         .where(Enquiry.id == uuid.UUID(enquiry_id))
+        .with_for_update(of=Enquiry)
     )
     enquiry = result.scalar_one_or_none()
     if not enquiry:
@@ -686,8 +708,12 @@ async def respond_counter_offer(
 
     if str(enquiry.customer_id) != str(current_user.id) and str(enquiry.vendor_id) != str(current_user.id):
         raise HTTPException(status_code=403, detail="Access denied")
+    if enquiry.status == EnquiryStatus.closed:
+        raise HTTPException(status_code=400, detail="Enquiry is closed.")
 
     offers = list(getattr(enquiry, "negotiation_offers", None) or [])
+    if payload.action == "accept" and any(o.get("status") == "accepted" for o in offers):
+        raise HTTPException(status_code=400, detail="An offer on this enquiry has already been accepted.")
     target_idx = next((i for i, o in enumerate(offers) if o.get("id") == offer_id), None)
     if target_idx is None:
         raise HTTPException(status_code=404, detail="Counter offer not found")
@@ -705,6 +731,8 @@ async def respond_counter_offer(
     enquiry.negotiation_offers = offers
 
     is_vendor = str(enquiry.vendor_id) == str(current_user.id)
+    if is_vendor:
+        enquiry.status = EnquiryStatus.replied
     responder_role = "vendor" if is_vendor else "customer"
     summary_text = f"[Offer {new_status.title()} by {responder_role.title()}] ₹{target_offer['proposed_rate']:,.0f}/{target_offer['rate_unit']}"
     db.add(EnquiryMessage(
@@ -715,21 +743,13 @@ async def respond_counter_offer(
     ))
     await db.commit()
 
-    recipient = enquiry.customer if is_vendor else enquiry.vendor
-    if recipient and recipient.email:
-        base_origin = settings.effective_frontend_url or (settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000")
-        role_val = recipient.role.value if hasattr(recipient.role, "value") else str(recipient.role)
-        dash_role = "vendor" if role_val == "vendor" else ("broker" if role_val == "broker" else "customer")
-        thread_url = f"{base_origin}/dashboard/{dash_role}/enquiries/{enquiry.id}"
-        background_tasks.add_task(
-            send_enquiry_reply_email,
-            recipient.email,
-            recipient.full_name or "Partner",
-            current_user.full_name or responder_role.title(),
-            enquiry.machine.title if enquiry.machine else "Equipment Enquiry",
-            summary_text,
-            thread_url,
-            enquiry_number=enquiry.enquiry_number,
-        )
+    _queue_reply_email(
+        background_tasks,
+        enquiry,
+        current_user,
+        is_vendor,
+        summary_text,
+        sender_fallback_name=responder_role.title(),
+    )
 
     return {"offer": target_offer, "negotiation_offers": offers}

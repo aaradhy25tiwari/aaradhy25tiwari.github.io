@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -36,38 +36,74 @@ export function VendorListingsPage() {
   const [docsTarget, setDocsTarget] = useState<MachineListItem | null>(null);
   const [docsList, setDocsList] = useState<Array<{ id: string; doc_type: string; original_filename?: string; url?: string; created_at?: string }>>([]);
   const [docsLoading, setDocsLoading] = useState(false);
+  const [docsFetchError, setDocsFetchError] = useState<string | null>(null);
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
+  const docsGenRef = useRef(0);
+
+  const fetchDocsForModal = async (machineId: string, gen: number) => {
+    setDocsLoading(true);
+    setDocsFetchError(null);
+    try {
+      const { data } = await apiClient.get<{ documents: typeof docsList }>(`/vendor/listings/${machineId}/documents`);
+      if (docsGenRef.current !== gen) return;
+      const fetched = data.documents || [];
+      setDocsList((prev) => {
+        const fetchedIds = new Set(fetched.map((d) => d.id));
+        const extraUploaded = prev.filter((d) => !fetchedIds.has(d.id));
+        return [...extraUploaded, ...fetched];
+      });
+    } catch (err: any) {
+      if (docsGenRef.current !== gen) return;
+      setDocsFetchError(err?.response?.data?.detail || err?.message || "Failed to load ownership documents.");
+    } finally {
+      if (docsGenRef.current === gen) {
+        setDocsLoading(false);
+      }
+    }
+  };
 
   const openDocsModal = async (machine: MachineListItem) => {
+    docsGenRef.current += 1;
+    const gen = docsGenRef.current;
     setDocsTarget(machine);
+    setDocsList([]);
     setDocError(null);
-    setDocsLoading(true);
-    try {
-      const { data } = await apiClient.get<{ documents: typeof docsList }>(`/vendor/listings/${machine.id}/documents`);
-      setDocsList(data.documents || []);
-    } catch {
-      setDocsList([]);
-    } finally {
-      setDocsLoading(false);
-    }
+    setDocsFetchError(null);
+    await fetchDocsForModal(machine.id, gen);
+  };
+
+  const closeDocsModal = () => {
+    docsGenRef.current += 1;
+    setDocsTarget(null);
+    setDocsList([]);
+    setDocsLoading(false);
+    setDocsFetchError(null);
+    setDocError(null);
+    setUploadingDoc(false);
   };
 
   const handleUploadOwnershipDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !docsTarget) return;
+    const targetId = docsTarget.id;
+    const gen = docsGenRef.current;
     setUploadingDoc(true);
     setDocError(null);
     try {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("doc_type", "ownership");
-      const { data } = await apiClient.post(`/vendor/listings/${docsTarget.id}/documents`, fd);
-      setDocsList((prev) => [data, ...prev]);
+      const { data } = await apiClient.post(`/vendor/listings/${targetId}/documents`, fd);
+      if (docsGenRef.current !== gen) return;
+      setDocsList((prev) => [data, ...prev.filter((d) => d.id !== data.id)]);
     } catch (err: any) {
+      if (docsGenRef.current !== gen) return;
       setDocError(err?.response?.data?.detail || err?.message || "Failed to upload document.");
     } finally {
-      setUploadingDoc(false);
+      if (docsGenRef.current === gen) {
+        setUploadingDoc(false);
+      }
       e.target.value = "";
     }
   };
@@ -491,7 +527,7 @@ export function VendorListingsPage() {
       )}
 
       {/* Ownership Document Upload Modal */}
-      <Dialog open={!!docsTarget} onOpenChange={(o) => !o && setDocsTarget(null)}>
+      <Dialog open={!!docsTarget} onOpenChange={(o) => !o && closeDocsModal()}>
         <DialogContent className="max-w-md">
           {docsTarget && (
             <>
@@ -509,20 +545,23 @@ export function VendorListingsPage() {
               )}
 
               <div className="space-y-3 my-2">
-                <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-muted/20 p-5 text-center cursor-pointer hover:border-primary/40 transition">
+                <label className={cn(
+                  "flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-border bg-muted/20 p-5 text-center transition",
+                  (uploadingDoc || docsLoading) ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:border-primary/40"
+                )}>
                   {uploadingDoc ? (
                     <Loader2 className="h-5 w-5 animate-spin text-primary" />
                   ) : (
                     <Upload className="h-5 w-5 text-primary mb-1" />
                   )}
                   <span className="text-xs font-semibold">
-                    {uploadingDoc ? "Uploading..." : "Click to upload PDF, JPG, PNG or WebP"}
+                    {docsLoading ? "Loading documents..." : uploadingDoc ? "Uploading..." : "Click to upload PDF, JPG, PNG or WebP"}
                   </span>
                   <input
                     type="file"
                     accept="application/pdf,image/jpeg,image/png,image/webp"
                     className="hidden"
-                    disabled={uploadingDoc}
+                    disabled={uploadingDoc || docsLoading}
                     onChange={handleUploadOwnershipDoc}
                   />
                 </label>
@@ -532,6 +571,17 @@ export function VendorListingsPage() {
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {docsLoading ? (
                     <div className="flex justify-center py-4"><Loader2 className="h-4 w-4 animate-spin" /></div>
+                  ) : docsFetchError ? (
+                    <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-center space-y-2">
+                      <p className="text-xs text-destructive">{docsFetchError}</p>
+                      <button
+                        type="button"
+                        onClick={() => fetchDocsForModal(docsTarget.id, docsGenRef.current)}
+                        className="rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-semibold hover:bg-muted cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    </div>
                   ) : docsList.length === 0 ? (
                     <p className="text-xs text-muted-foreground text-center py-2">No ownership documents uploaded yet.</p>
                   ) : (
@@ -552,7 +602,7 @@ export function VendorListingsPage() {
               <DialogFooter>
                 <button
                   type="button"
-                  onClick={() => setDocsTarget(null)}
+                  onClick={closeDocsModal}
                   className="rounded-xl border border-border px-4 py-2 text-xs font-semibold hover:bg-muted cursor-pointer"
                 >
                   Close

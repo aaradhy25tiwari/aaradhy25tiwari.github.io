@@ -43,11 +43,15 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
   const [draftRect, setDraftRect] = useState<BlurRect | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     setRects([]);
     setDraftRect(null);
     setDragStart(null);
+    setExportError(null);
+    activePointerIdRef.current = null;
     imageRef.current = null;
 
     if (!file || !open) return;
@@ -78,6 +82,53 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
     drawCanvas(canvas, img, rects, draftRect);
   }, [rects, draftRect]);
 
+  const applyMosaicBlur = (
+    ctx: CanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number
+  ) => {
+    const ix = Math.floor(rx);
+    const iy = Math.floor(ry);
+    const iw = Math.min(ctx.canvas.width - ix, Math.ceil(rw));
+    const ih = Math.min(ctx.canvas.height - iy, Math.ceil(rh));
+    if (iw <= 0 || ih <= 0) return;
+
+    const imgData = ctx.getImageData(ix, iy, iw, ih);
+    const data = imgData.data;
+    const block = Math.max(8, Math.round(Math.min(iw, ih) / 5));
+
+    for (let by = 0; by < ih; by += block) {
+      for (let bx = 0; bx < iw; bx += block) {
+        let r = 0, g = 0, b = 0, count = 0;
+        const maxY = Math.min(by + block, ih);
+        const maxX = Math.min(bx + block, iw);
+        for (let y = by; y < maxY; y++) {
+          for (let x = bx; x < maxX; x++) {
+            const idx = (y * iw + x) * 4;
+            r += data[idx];
+            g += data[idx + 1];
+            b += data[idx + 2];
+            count++;
+          }
+        }
+        const ar = Math.round(r / count);
+        const ag = Math.round(g / count);
+        const ab = Math.round(b / count);
+        for (let y = by; y < maxY; y++) {
+          for (let x = bx; x < maxX; x++) {
+            const idx = (y * iw + x) * 4;
+            data[idx] = ar;
+            data[idx + 1] = ag;
+            data[idx + 2] = ab;
+          }
+        }
+      }
+    }
+    ctx.putImageData(imgData, ix, iy);
+  };
+
   const drawCanvas = (
     canvas: HTMLCanvasElement,
     img: HTMLImageElement,
@@ -99,13 +150,22 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
       const rh = Math.abs(r.h);
       if (rw < 4 || rh < 4) continue;
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(rx, ry, rw, rh);
-      ctx.clip();
-      ctx.filter = "blur(18px)";
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      ctx.restore();
+      let filterApplied = false;
+      if ("filter" in ctx) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(rx, ry, rw, rh);
+        ctx.clip();
+        ctx.filter = "blur(18px)";
+        if (ctx.filter === "blur(18px)") {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          filterApplied = true;
+        }
+        ctx.restore();
+      }
+      if (!filterApplied) {
+        applyMosaicBlur(ctx, rx, ry, rw, rh);
+      }
 
       if (showOutlines) {
         ctx.save();
@@ -118,7 +178,7 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
     }
   };
 
-  const getPointerCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const getPointerCoords = (e: React.PointerEvent<HTMLCanvasElement> | React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const bounds = canvas.getBoundingClientRect();
@@ -130,14 +190,20 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
     };
   };
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (activePointerIdRef.current !== null) return;
+    activePointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch { /* ignore */ }
     const pos = getPointerCoords(e);
     setDragStart(pos);
     setDraftRect({ x: pos.x, y: pos.y, w: 0, h: 0, category: activeCategory });
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!dragStart) return;
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragStart || activePointerIdRef.current !== e.pointerId) return;
     const pos = getPointerCoords(e);
     setDraftRect({
       x: dragStart.x,
@@ -148,10 +214,17 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
     });
   };
 
-  const handleMouseUp = () => {
-    if (draftRect && Math.abs(draftRect.w) >= 6 && Math.abs(draftRect.h) >= 6) {
+  const finishPointerDrag = (e: React.PointerEvent<HTMLCanvasElement>, commit: boolean) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch { /* ignore */ }
+    if (commit && draftRect && Math.abs(draftRect.w) >= 6 && Math.abs(draftRect.h) >= 6) {
       setRects((prev) => [...prev, draftRect]);
     }
+    activePointerIdRef.current = null;
     setDragStart(null);
     setDraftRect(null);
   };
@@ -162,21 +235,27 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
     if (!canvas || !img || !file) return;
 
     setSubmitting(true);
+    setExportError(null);
     try {
       // Export without dashed guide outlines
       drawCanvas(canvas, img, rects, null, false);
       const blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob(resolve, "image/webp", 0.92)
       );
-      if (blob) {
-        const outFile = new File([blob], `${Date.now()}_masked.webp`, {
-          type: "image/webp",
-        });
-        await onConfirm(outFile);
-      } else {
-        await onConfirm(file);
+      if (!blob) {
+        setExportError("Failed to generate masked image export. Please try again.");
+        drawCanvas(canvas, img, rects, null, true);
+        return;
       }
+      const outFile = new File([blob], `${Date.now()}_masked.webp`, {
+        type: "image/webp",
+      });
+      await onConfirm(outFile);
       onClose();
+    } catch (err: unknown) {
+      setExportError(
+        (err as Error)?.message || "Could not upload the masked image. Please try again."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -216,13 +295,18 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
         <div className="overflow-auto rounded-xl border border-border bg-muted/40 p-2 flex justify-center">
           <canvas
             ref={canvasRef}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            onMouseLeave={handleMouseUp}
-            className="max-w-full max-h-[55vh] rounded-lg cursor-crosshair select-none"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={(e) => finishPointerDrag(e, true)}
+            onPointerCancel={(e) => finishPointerDrag(e, false)}
+            style={{ touchAction: "none" }}
+            className="max-w-full max-h-[55vh] rounded-lg cursor-crosshair select-none touch-none"
           />
         </div>
+
+        {exportError && (
+          <p className="text-xs font-medium text-destructive">{exportError}</p>
+        )}
 
         <DialogFooter className="flex-wrap justify-between gap-2 sm:justify-between">
           <div className="flex items-center gap-2">
