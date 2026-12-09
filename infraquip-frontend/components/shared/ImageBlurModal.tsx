@@ -101,27 +101,31 @@ export function ImageBlurModal({ file, open, onClose, onConfirm }: ImageBlurModa
 
     for (let by = 0; by < ih; by += block) {
       for (let bx = 0; bx < iw; bx += block) {
-        let r = 0, g = 0, b = 0, count = 0;
+        let r = 0, g = 0, b = 0, aSum = 0, count = 0;
         const maxY = Math.min(by + block, ih);
         const maxX = Math.min(bx + block, iw);
         for (let y = by; y < maxY; y++) {
           for (let x = bx; x < maxX; x++) {
             const idx = (y * iw + x) * 4;
-            r += data[idx];
-            g += data[idx + 1];
-            b += data[idx + 2];
+            const alpha = data[idx + 3];
+            r += data[idx] * alpha;
+            g += data[idx + 1] * alpha;
+            b += data[idx + 2] * alpha;
+            aSum += alpha;
             count++;
           }
         }
-        const ar = Math.round(r / count);
-        const ag = Math.round(g / count);
-        const ab = Math.round(b / count);
+        const aa = Math.round(aSum / count);
+        const ar = aSum > 0 ? Math.round(r / aSum) : 0;
+        const ag = aSum > 0 ? Math.round(g / aSum) : 0;
+        const ab = aSum > 0 ? Math.round(b / aSum) : 0;
         for (let y = by; y < maxY; y++) {
           for (let x = bx; x < maxX; x++) {
             const idx = (y * iw + x) * 4;
             data[idx] = ar;
             data[idx + 1] = ag;
             data[idx + 2] = ab;
+            data[idx + 3] = aa;
           }
         }
       }

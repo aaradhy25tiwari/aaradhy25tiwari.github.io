@@ -3,7 +3,7 @@ import logging
 from typing import Optional
 from fastapi import APIRouter, HTTPException, status, BackgroundTasks, Request
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, case
 from sqlalchemy.exc import IntegrityError
 from supabase import create_client, Client
 
@@ -855,6 +855,7 @@ async def _reconcile_company_affiliation(
     company_name: Optional[str],
     city: Optional[str],
     state: Optional[str],
+    _retry_count: int = 0,
 ) -> None:
     """Reconcile User.company_id and approval flags when GSTIN/PAN changes, preventing silent listing transfers."""
     from app.services.gst_service import extract_gstin_and_pan, normalize_identifier
@@ -880,11 +881,32 @@ async def _reconcile_company_affiliation(
     if not conds:
         return
 
-    comp_res = await db.execute(select(Company).where(or_(*conds)).limit(1))
+    comp_stmt = select(Company).where(or_(*conds))
+    if norm_gstin:
+        comp_stmt = comp_stmt.order_by(case((Company.gstin == norm_gstin, 0), else_=1))
+    else:
+        comp_stmt = comp_stmt.order_by(Company.created_at.asc())
+    comp_res = await db.execute(comp_stmt.limit(1))
     matched_company = comp_res.scalar_one_or_none()
 
     if matched_company:
         if current_user.company_id == matched_company.id:
+            if getattr(current_user, "is_company_primary", False):
+                changed_ids = False
+                if norm_gstin and not matched_company.gstin:
+                    matched_company.gstin = norm_gstin
+                    changed_ids = True
+                if norm_pan and not matched_company.pan:
+                    matched_company.pan = norm_pan
+                    changed_ids = True
+                if changed_ids:
+                    try:
+                        await db.flush()
+                    except IntegrityError:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="GSTIN or PAN conflicts with another company.",
+                        )
             return
         if current_user.company_id is not None:
             raise HTTPException(
@@ -967,8 +989,15 @@ async def _reconcile_company_affiliation(
             current_user.is_company_primary = True
             current_user.company_approved = True
     except IntegrityError:
-        # Concurrent create race — re-run reconciliation
-        await _reconcile_company_affiliation(db, current_user, norm_gstin, norm_pan, company_name, city, state)
+        if _retry_count >= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Company affiliation conflict for the provided GSTIN or PAN.",
+            )
+        # Concurrent create race — allow a single bounded retry
+        await _reconcile_company_affiliation(
+            db, current_user, norm_gstin, norm_pan, company_name, city, state, _retry_count=_retry_count + 1
+        )
 
 
 # ── PUT /auth/me/vendor-profile ────────────────────────────────

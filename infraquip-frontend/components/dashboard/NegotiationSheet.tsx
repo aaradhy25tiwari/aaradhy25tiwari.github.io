@@ -92,6 +92,35 @@ function getListedRateForUnit(
   }
 }
 
+function extractErrorMessage(err: unknown, fallback: string): string {
+  const anyErr = err as {
+    response?: { data?: { detail?: unknown } };
+    message?: unknown;
+  };
+  const detail = anyErr?.response?.data?.detail;
+  if (typeof detail === "string" && detail.trim()) {
+    return detail;
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object" && "msg" in item && typeof (item as { msg?: unknown }).msg === "string") {
+          return (item as { msg: string }).msg;
+        }
+        return null;
+      })
+      .filter((v): v is string => Boolean(v));
+    if (msgs.length > 0) {
+      return msgs.join("; ");
+    }
+  }
+  if (typeof anyErr?.message === "string" && anyErr.message.trim()) {
+    return anyErr.message;
+  }
+  return fallback;
+}
+
 export function NegotiationSheet({
   enquiryId,
   requirementType,
@@ -153,11 +182,7 @@ export function NegotiationSheet({
       invalidateAll();
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail ||
-        (err as Error)?.message ||
-        "Could not submit counter-offer";
-      setFormError(msg);
+      setFormError(extractErrorMessage(err, "Could not submit counter-offer"));
     },
   });
 
@@ -172,11 +197,7 @@ export function NegotiationSheet({
       setRespondError(null);
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail ||
-        (err as Error)?.message ||
-        "Could not update counter-offer response";
-      setRespondError(msg);
+      setRespondError(extractErrorMessage(err, "Could not update counter-offer response"));
     },
     onSettled: () => {
       invalidateAll();

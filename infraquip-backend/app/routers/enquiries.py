@@ -574,6 +574,8 @@ async def send_message(
 
     if str(enquiry.customer_id) != str(current_user.id) and str(enquiry.vendor_id) != str(current_user.id):
         raise HTTPException(status_code=403, detail="Access denied")
+    if enquiry.status == EnquiryStatus.closed:
+        raise HTTPException(status_code=400, detail="Cannot send messages on a closed enquiry.")
 
     safe_text = sanitize_contact_info(payload.message_text)
 

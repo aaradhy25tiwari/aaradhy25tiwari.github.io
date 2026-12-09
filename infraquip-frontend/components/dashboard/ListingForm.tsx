@@ -204,15 +204,20 @@ export function ListingForm({ machine }: ListingFormProps) {
   const { user } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const isEditing = !!machine;
+  const isEditingRoute = !!machine;
   const [categories, setCategories] = useState<Category[]>([]);
   const [step, setStep] = useState(0);
   const [serverError, setServerError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [savedId, setSavedId] = useState<string | null>(machine?.id ?? null);
+  const isEditing = Boolean(machine?.id || savedId);
   const [saveAction, setSaveAction] = useState<"photos" | "finish">("photos");
   const [draftSaved, setDraftSaved] = useState(false);
-  const [availableDraft, setAvailableDraft] = useState<(Partial<FormData> & { rental_term_sheet?: RentalTermSheet | null; sale_term_sheet?: SaleTermSheet | null }) | null>(null);
+  const [availableDraft, setAvailableDraft] = useState<(Partial<FormData> & {
+    saved_id?: string | null;
+    rental_term_sheet?: RentalTermSheet | null;
+    sale_term_sheet?: SaleTermSheet | null;
+  }) | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -281,6 +286,9 @@ export function ListingForm({ machine }: ListingFormProps) {
         sale_term_sheet: finalSaleTerms,
         has_custom_terms: hasCustom,
       });
+      if (!isEditingRoute) {
+        localStorage.removeItem(DRAFT_KEY);
+      }
       await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetId] });
       await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
       setDone(true);
@@ -805,17 +813,20 @@ export function ListingForm({ machine }: ListingFormProps) {
     }
   }, [contactForPrice, setValue]);
 
-  // ── Draft detection (create-only, do not auto-fill so fields remain empty with background placeholders) ──
+  // ── Draft detection (create-only; excludes unsupported non-rent drafts) ──
   useEffect(() => {
-    if (isEditing) return;
+    if (isEditingRoute) return;
     try {
       const raw = localStorage.getItem(DRAFT_KEY);
       if (raw) {
         const draft = JSON.parse(raw) as Partial<FormData> & {
+          saved_id?: string | null;
           rental_term_sheet?: RentalTermSheet | null;
           sale_term_sheet?: SaleTermSheet | null;
         };
+        const isSupportedListingType = !draft.listing_type || draft.listing_type === "rent";
         const hasData = !!(
+          draft.saved_id ||
           draft.title?.trim() ||
           draft.make?.trim() ||
           draft.model?.trim() ||
@@ -824,19 +835,23 @@ export function ListingForm({ machine }: ListingFormProps) {
           draft.city?.trim() ||
           draft.state?.trim()
         );
-        if (hasData) {
+        if (hasData && isSupportedListingType) {
           setAvailableDraft(draft);
         } else {
           localStorage.removeItem(DRAFT_KEY);
         }
       }
     } catch { /* ignore */ }
-  }, [isEditing]);
+  }, [isEditingRoute]);
 
   const restoreDraft = (draft: Partial<FormData> & {
+    saved_id?: string | null;
     rental_term_sheet?: RentalTermSheet | null;
     sale_term_sheet?: SaleTermSheet | null;
   }) => {
+    if (draft.listing_type && draft.listing_type !== "rent") {
+      return;
+    }
     if (draft.rental_price_hourly) setSelectedDuration("hourly");
     else if (draft.rental_price_daily) setSelectedDuration("daily");
     else if (draft.rental_price_weekly) setSelectedDuration("weekly");
@@ -870,7 +885,8 @@ export function ListingForm({ machine }: ListingFormProps) {
         setCustomModel(draft.model);
       }
     }
-    reset({ ...EMPTY_FORM_VALUES, ...draft, listing_type: draft.listing_type || "rent" });
+    reset({ ...EMPTY_FORM_VALUES, ...draft, listing_type: "rent" });
+    setSavedId(draft.saved_id ?? null);
     setRentalTerms(draft.rental_term_sheet ?? null);
     setSaleTerms(draft.sale_term_sheet ?? null);
     setAvailableDraft(null);
@@ -889,12 +905,13 @@ export function ListingForm({ machine }: ListingFormProps) {
     }
   }, [durationValue, durationUnit, setValue, watch]);
 
-  // Autosave to localStorage 2s after last user change (only if user entered data)
+  // Autosave to localStorage 2s after last user change (including savedId & term sheets across steps)
   useEffect(() => {
-    if (isEditing || step === 3) return;
+    if (isEditingRoute || done || step === 3) return;
     if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
 
     const hasData = !!(
+      savedId ||
       allValues.title?.trim() ||
       allValues.make?.trim() ||
       allValues.model?.trim() ||
@@ -912,6 +929,7 @@ export function ListingForm({ machine }: ListingFormProps) {
           DRAFT_KEY,
           JSON.stringify({
             ...allValues,
+            saved_id: savedId || null,
             rental_term_sheet: rentalTerms,
             sale_term_sheet: saleTerms,
           })
@@ -922,7 +940,7 @@ export function ListingForm({ machine }: ListingFormProps) {
     }, 2000);
     return () => { if (autosaveTimer.current) clearTimeout(autosaveTimer.current); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(allValues), JSON.stringify(rentalTerms), JSON.stringify(saleTerms), isEditing, step]);
+  }, [JSON.stringify(allValues), JSON.stringify(rentalTerms), JSON.stringify(saleTerms), savedId, isEditingRoute, done, step]);
 
   // Load categories
   useEffect(() => {
@@ -971,7 +989,7 @@ export function ListingForm({ machine }: ListingFormProps) {
     // Validate Step 1 fields
     if (step === 1) {
       setPricingError(null);
-      if (!isEditing) {
+      if (!isEditingRoute) {
         setValue("listing_type", "rent");
       }
 
@@ -1077,9 +1095,10 @@ export function ListingForm({ machine }: ListingFormProps) {
         );
       }
 
-      if (isEditing && machine) {
-        await apiClient.put(`/vendor/listings/${machine.id}`, cleanPayload);
-        await queryClient.invalidateQueries({ queryKey: ["vendor-listing", machine.id] });
+      const targetEditId = machine?.id || savedId;
+      if (isEditing && targetEditId) {
+        await apiClient.put(`/vendor/listings/${targetEditId}`, cleanPayload);
+        await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetEditId] });
         await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
         if (saveAction === "photos") {
           setFeedbackMessage("Location & changes saved");
@@ -1087,6 +1106,9 @@ export function ListingForm({ machine }: ListingFormProps) {
           setStep(3); // Advance to Photos step
           scrollToTop();
         } else {
+          if (!isEditingRoute) {
+            localStorage.removeItem(DRAFT_KEY);
+          }
           setDone(true);
           scrollToTop();
           setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
@@ -1095,7 +1117,15 @@ export function ListingForm({ machine }: ListingFormProps) {
         const { data } = await apiClient.post<Machine>("/vendor/listings", cleanPayload);
         setSavedId(data.id);
         await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
-        localStorage.removeItem(DRAFT_KEY); // Clear draft on success
+        localStorage.setItem(
+          DRAFT_KEY,
+          JSON.stringify({
+            ...allValues,
+            saved_id: data.id,
+            rental_term_sheet: rentalTerms,
+            sale_term_sheet: saleTerms,
+          })
+        );
         setStep(3); // Move to photo upload step
         scrollToTop();
       }
@@ -1125,6 +1155,7 @@ export function ListingForm({ machine }: ListingFormProps) {
     setCustomModel("");
     setRentalTerms(null);
     setSaleTerms(null);
+    setSavedId(null);
     reset(EMPTY_FORM_VALUES);
     setStep(0);
     setFeedbackMessage("Draft discarded");
@@ -1176,7 +1207,7 @@ export function ListingForm({ machine }: ListingFormProps) {
   return (
     <div className="space-y-6">
       {/* Unsaved draft prompt banner (if previous session draft exists) */}
-      {!isEditing && availableDraft && (
+      {!isEditingRoute && availableDraft && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-primary/5 p-4 text-sm animate-in fade-in duration-300">
           <div className="flex items-center gap-2.5">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">

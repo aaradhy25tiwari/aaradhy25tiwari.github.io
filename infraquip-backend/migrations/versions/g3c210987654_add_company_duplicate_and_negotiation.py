@@ -64,6 +64,10 @@ def upgrade() -> None:
     for r in rows:
         gstin = re.sub(r"\s+", "", r.raw_gstin).upper() if r.raw_gstin else None
         pan = re.sub(r"\s+", "", r.raw_pan).upper() if r.raw_pan else None
+        if gstin and len(gstin) > 20:
+            gstin = None
+        if pan and len(pan) > 15:
+            pan = None
         if gstin and len(gstin) == 15 and not pan:
             pan = gstin[2:12]
         if not gstin and not pan:
@@ -93,17 +97,27 @@ def upgrade() -> None:
                     "name": (r.comp_name or r.full_name or "Company")[:300],
                     "gstin": gstin,
                     "pan": pan,
-                    "city": r.comp_city,
-                    "state": r.comp_state,
+                    "city": r.comp_city[:100] if r.comp_city else None,
+                    "state": r.comp_state[:100] if r.comp_state else None,
                 },
             )
             has_primary = False
         else:
             comp_id = comp.id
             if gstin and not comp.gstin:
-                conn.execute(text("UPDATE companies SET gstin = :g WHERE id = :cid"), {"g": gstin, "cid": comp_id})
+                gstin_conflict = conn.execute(
+                    text("SELECT 1 FROM companies WHERE gstin = :g AND id != :cid LIMIT 1"),
+                    {"g": gstin, "cid": comp_id},
+                ).fetchone()
+                if not gstin_conflict:
+                    conn.execute(text("UPDATE companies SET gstin = :g WHERE id = :cid"), {"g": gstin, "cid": comp_id})
             if pan and not comp.pan:
-                conn.execute(text("UPDATE companies SET pan = :p WHERE id = :cid"), {"p": pan, "cid": comp_id})
+                pan_conflict = conn.execute(
+                    text("SELECT 1 FROM companies WHERE pan = :p AND id != :cid LIMIT 1"),
+                    {"p": pan, "cid": comp_id},
+                ).fetchone()
+                if not pan_conflict:
+                    conn.execute(text("UPDATE companies SET pan = :p WHERE id = :cid"), {"p": pan, "cid": comp_id})
             has_primary = conn.execute(
                 text("SELECT 1 FROM users WHERE company_id = :cid AND is_company_primary = TRUE LIMIT 1"),
                 {"cid": comp_id},

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, status, UploadFile, File, Form, BackgroundTasks, Query, Request
 from sqlalchemy import select, func, or_, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, IntegrityError, DataError, ProgrammingError
 from sqlalchemy.orm import selectinload, joinedload
 
 from app.database import AsyncSessionLocal
@@ -832,9 +832,11 @@ async def upload_listing_document(
         machine_id=str(machine.id),
         doc_type=doc_type,
     )
+    machine_id = machine.id
+    doc_id = uuid.uuid4()
     doc = MachineDocument(
-        id=uuid.uuid4(),
-        machine_id=machine.id,
+        id=doc_id,
+        machine_id=machine_id,
         doc_type=doc_type or "ownership",
         storage_path=storage_path,
         original_filename=orig_name,
@@ -842,17 +844,25 @@ async def upload_listing_document(
     db.add(doc)
     try:
         await db.commit()
-    except SQLAlchemyError as db_err:
+    except (IntegrityError, DataError, ProgrammingError) as confirmed_err:
         try:
             await db.rollback()
             await asyncio.to_thread(delete_storage_file, storage_path, PRIVATE_VERIFICATION_BUCKET)
         except Exception:
-            background_tasks.add_task(_reconcile_orphan_document, doc.id, storage_path)
-        logger.error(f"DB error saving MachineDocument for machine {machine.id}: {db_err}")
+            background_tasks.add_task(_reconcile_orphan_document, doc_id, storage_path)
+        logger.error(f"DB error saving MachineDocument for machine {machine_id}: {confirmed_err}")
         raise HTTPException(status_code=500, detail="Failed to save document metadata. Please try again.")
-    except Exception as exc:
-        background_tasks.add_task(_reconcile_orphan_document, doc.id, storage_path)
-        logger.error(f"Uncertain commit outcome saving MachineDocument for machine {machine.id}: {exc}")
+    except (SQLAlchemyError, Exception) as uncertain_err:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        # Commit outcome may be uncertain (e.g. lost connection/ACK): verify in fresh session before deleting
+        try:
+            await _reconcile_orphan_document(doc_id, storage_path)
+        except Exception:
+            background_tasks.add_task(_reconcile_orphan_document, doc_id, storage_path)
+        logger.error(f"Uncertain commit outcome saving MachineDocument for machine {machine_id}: {uncertain_err}")
         raise HTTPException(status_code=500, detail="Failed to save document metadata. Please try again.")
 
     await db.refresh(doc)
@@ -1208,6 +1218,8 @@ async def get_vendor_enquiry_thread(
     enquiry = result.scalar_one_or_none()
     if not enquiry:
         raise HTTPException(status_code=404, detail="Enquiry not found")
+    if enquiry.status == EnquiryStatus.closed:
+        raise HTTPException(status_code=400, detail="Cannot reply to a closed enquiry.")
 
     # Mark as read
     if not enquiry.is_read_by_vendor:
@@ -1274,6 +1286,8 @@ async def reply_to_enquiry(
     enquiry = result.scalar_one_or_none()
     if not enquiry:
         raise HTTPException(status_code=404, detail="Enquiry not found")
+    if enquiry.status == EnquiryStatus.closed:
+        raise HTTPException(status_code=400, detail="Cannot reply to a closed enquiry.")
 
     from app.routers.enquiries import sanitize_contact_info
 
