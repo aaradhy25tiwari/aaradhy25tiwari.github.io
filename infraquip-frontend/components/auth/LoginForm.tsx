@@ -182,10 +182,11 @@ export function LoginForm() {
           return;
         }
       } catch (loginErr: any) {
-        // If temporary password has expired or user is blocked
+        // If temporary password has expired, account is blocked, or login verification fails, stop and sign out
         const errDetail = extractApiErrorMessage(loginErr, "");
-        if (loginErr?.response?.status === 400 || errDetail.toLowerCase().includes("expired")) {
-          await supabase.auth.signOut({ scope: "local" });
+        const errStatus = loginErr?.response?.status;
+        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+        if (errStatus === 400 || errDetail.toLowerCase().includes("expired")) {
           setIsTempPasswordExpired(true);
           setServerError(
             errDetail ||
@@ -193,7 +194,18 @@ export function LoginForm() {
           );
           return;
         }
-        console.warn("login-success hook warning", loginErr);
+        if (errStatus === 403) {
+          setIsBlocked(true);
+          setServerError(
+            errDetail ||
+              "This account has been blocked. Please request account reactivation."
+          );
+          return;
+        }
+        setServerError(
+          errDetail || "Unable to verify account status. Please try logging in again."
+        );
+        return;
       }
 
       const targetUrl = safeRedirect || (isVendorRole ? "/dashboard/vendor/listings/new" : "/dashboard");

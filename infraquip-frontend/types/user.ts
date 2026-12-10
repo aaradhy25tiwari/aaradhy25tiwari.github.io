@@ -17,6 +17,7 @@ export interface User {
   company_approved?: boolean;
   is_verified: boolean;
   is_banned: boolean;
+  must_change_password?: boolean;
   dark_mode_preference: DarkModePreference;
   text_size_preference: TextSize;
   created_at: string;

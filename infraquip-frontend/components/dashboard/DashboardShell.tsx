@@ -8,7 +8,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Menu, X, Loader2, AlertTriangle } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -37,8 +37,16 @@ export function DashboardShell({
   extraAction,
 }: DashboardShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const { user, loading, error, refreshUser } = useAuth();
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // Enforce required password change on protected dashboard routes
+  useEffect(() => {
+    if (!loading && user?.must_change_password) {
+      router.replace("/change-password");
+    }
+  }, [loading, user, router]);
 
   // When session ends, go to guest home page
   useEffect(() => {
@@ -83,8 +91,8 @@ export function DashboardShell({
     );
   }
 
-  // Block rendering protected dashboard UI if session has ended or still loading
-  if (loading || !user) {
+  // Block rendering protected dashboard UI if session has ended, still loading, or password change is required
+  if (loading || !user || user.must_change_password) {
     return (
       <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center bg-muted/20">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />

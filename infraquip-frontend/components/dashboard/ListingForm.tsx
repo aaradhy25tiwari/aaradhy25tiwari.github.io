@@ -1043,9 +1043,16 @@ export function ListingForm({ machine }: ListingFormProps) {
     }
   };
 
+  const activeListingType = watch("listing_type");
+  const hasActiveRentTerms = activeListingType === "rent" || activeListingType === "both";
+  const hasActiveSaleTerms = activeListingType === "sale" || activeListingType === "both";
   const hasTermSheetChanges =
-    JSON.stringify(rentalTerms ?? null) !== JSON.stringify(savedRentalTermsRef.current) ||
-    JSON.stringify(saleTerms ?? null) !== JSON.stringify(savedSaleTermsRef.current);
+    (hasActiveRentTerms &&
+      JSON.stringify(rentalTerms ?? DEFAULT_RENTAL_TERMS) !==
+        JSON.stringify(savedRentalTermsRef.current ?? DEFAULT_RENTAL_TERMS)) ||
+    (hasActiveSaleTerms &&
+      JSON.stringify(saleTerms ?? DEFAULT_SALE_TERMS) !==
+        JSON.stringify(savedSaleTermsRef.current ?? DEFAULT_SALE_TERMS));
 
   const finalizeSavedBaseline = (
     submittedValues: FormData,
@@ -1071,29 +1078,38 @@ export function ListingForm({ machine }: ListingFormProps) {
     }
   };
 
+  const buildBaseListingPayload = (payload: Record<string, any>) => {
+    const cleanPayload: Record<string, any> = { ...payload };
+    const hasSalePricing =
+      cleanPayload.listing_type === "sale" || cleanPayload.listing_type === "both";
+    if (!cleanPayload.contact_for_price) {
+      if (selectedDuration !== "hourly") cleanPayload.rental_price_hourly = null;
+      if (selectedDuration !== "daily") cleanPayload.rental_price_daily = null;
+      if (selectedDuration !== "weekly") cleanPayload.rental_price_weekly = null;
+      if (selectedDuration !== "monthly") cleanPayload.rental_price_monthly = null;
+      if (!hasSalePricing) cleanPayload.purchase_price = null;
+      cleanPayload.is_negotiable = Boolean(cleanPayload.is_negotiable);
+    } else {
+      cleanPayload.rental_price_hourly = null;
+      cleanPayload.rental_price_daily = null;
+      cleanPayload.rental_price_weekly = null;
+      cleanPayload.rental_price_monthly = null;
+      cleanPayload.purchase_price = null;
+      cleanPayload.is_negotiable = false;
+    }
+    cleanPayload.is_rto_registered = watch("is_rto_registered");
+    cleanPayload.registration_number = watch("registration_number") || null;
+    cleanPayload.chassis_number = watch("chassis_number") || null;
+    cleanPayload.machine_serial_no = watch("machine_serial_no") || null;
+    cleanPayload.serial_plate_photo_url = watch("serial_plate_photo_url") || null;
+    return cleanPayload;
+  };
+
   const onSubmit = async (payload: any) => {
     setServerError(null);
     try {
-      // Ensure only the chosen duration rate is passed (and others explicitly null to clear old rate in DB)
-      const cleanPayload: Record<string, any> = { ...payload };
-      if (!cleanPayload.contact_for_price) {
-        if (selectedDuration !== "hourly") cleanPayload.rental_price_hourly = null;
-        if (selectedDuration !== "daily") cleanPayload.rental_price_daily = null;
-        if (selectedDuration !== "weekly") cleanPayload.rental_price_weekly = null;
-        if (selectedDuration !== "monthly") cleanPayload.rental_price_monthly = null;
-        cleanPayload.is_negotiable = Boolean(cleanPayload.is_negotiable);
-      } else {
-        cleanPayload.rental_price_hourly = null;
-        cleanPayload.rental_price_daily = null;
-        cleanPayload.rental_price_weekly = null;
-        cleanPayload.rental_price_monthly = null;
-        cleanPayload.is_negotiable = false;
-      }
-      cleanPayload.is_rto_registered = watch("is_rto_registered");
-      cleanPayload.registration_number = watch("registration_number") || null;
-      cleanPayload.chassis_number = watch("chassis_number") || null;
-      cleanPayload.machine_serial_no = watch("machine_serial_no") || null;
-      cleanPayload.serial_plate_photo_url = watch("serial_plate_photo_url") || null;
+      // Ensure only the chosen duration rate and applicable sale pricing are passed
+      const cleanPayload = buildBaseListingPayload(payload);
       if (isEditing && machine) {
         const isRent = cleanPayload.listing_type === "rent" || cleanPayload.listing_type === "both";
         const isSale = cleanPayload.listing_type === "sale" || cleanPayload.listing_type === "both";
@@ -1165,25 +1181,7 @@ export function ListingForm({ machine }: ListingFormProps) {
   };
 
   const buildFullUpdatePayload = (payload: Record<string, any>) => {
-    const cleanPayload: Record<string, any> = { ...payload };
-    if (!cleanPayload.contact_for_price) {
-      if (selectedDuration !== "hourly") cleanPayload.rental_price_hourly = null;
-      if (selectedDuration !== "daily") cleanPayload.rental_price_daily = null;
-      if (selectedDuration !== "weekly") cleanPayload.rental_price_weekly = null;
-      if (selectedDuration !== "monthly") cleanPayload.rental_price_monthly = null;
-      cleanPayload.is_negotiable = Boolean(cleanPayload.is_negotiable);
-    } else {
-      cleanPayload.rental_price_hourly = null;
-      cleanPayload.rental_price_daily = null;
-      cleanPayload.rental_price_weekly = null;
-      cleanPayload.rental_price_monthly = null;
-      cleanPayload.is_negotiable = false;
-    }
-    cleanPayload.is_rto_registered = watch("is_rto_registered");
-    cleanPayload.registration_number = watch("registration_number") || null;
-    cleanPayload.chassis_number = watch("chassis_number") || null;
-    cleanPayload.machine_serial_no = watch("machine_serial_no") || null;
-    cleanPayload.serial_plate_photo_url = watch("serial_plate_photo_url") || null;
+    const cleanPayload = buildBaseListingPayload(payload);
     const isRent = cleanPayload.listing_type === "rent" || cleanPayload.listing_type === "both";
     const isSale = cleanPayload.listing_type === "sale" || cleanPayload.listing_type === "both";
     cleanPayload.rental_term_sheet = isRent ? (rentalTerms || DEFAULT_RENTAL_TERMS) : null;

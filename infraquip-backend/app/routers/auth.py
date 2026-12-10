@@ -1,15 +1,17 @@
 import uuid
 import logging
-from typing import Optional
-from fastapi import APIRouter, HTTPException, status, BackgroundTasks, Request
-from pydantic import BaseModel, EmailStr, Field
+from email.utils import parseaddr
+from typing import Annotated, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Request
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select, or_, case
 from sqlalchemy.exc import IntegrityError
 from supabase import create_client, Client
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.deps import CurrentUser, DBSession
+from app.deps import CurrentUser, DBSession, bearer_scheme, verify_supabase_token
 from app.models.user import User, Company, UserRole, VendorProfile, CustomerProfile, BrokerProfile
 from app.models.machine import Machine, MachineStatus
 from app.models.subscription import Subscription, SubscriptionPlan
@@ -201,26 +203,54 @@ async def login_failed(
 class LoginSuccessRequest(BaseModel):
     email: str = Field(default="", max_length=255)
 
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value: object) -> str:
+        if value is None:
+            return ""
+        raw = str(value).strip()
+        if not raw:
+            return ""
+        _, parsed = parseaddr(raw)
+        return (parsed or raw).strip().lower()
+
 
 @router.post("/login-success", status_code=status.HTTP_200_OK)
 async def login_success(
     request: Request,
     payload: LoginSuccessRequest,
     db: DBSession,
+    credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer_scheme)] = None,
 ):
     """Handle successful login: activate/verify user, reset failed attempts counter & rate limit backoffs."""
     from datetime import datetime, timezone
     email_clean = str(payload.email or "").strip().lower()
-    if not email_clean or "@" not in email_clean:
-        return {"success": True, "must_change_password": False, "is_verified": True}
-    await auth_backoff_tracker.reset_key(f"account:{email_clean}")
-    await auth_backoff_tracker.reset_key(f"ip:{get_client_ip(request)}")
+    user: Optional[User] = None
 
-    result = await db.execute(select(User).where(User.email == email_clean))
-    user = result.scalar_one_or_none()
+    if email_clean:
+        if "@" not in email_clean:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid email format.",
+            )
+        await auth_backoff_tracker.reset_key(f"account:{email_clean}")
+        await auth_backoff_tracker.reset_key(f"ip:{get_client_ip(request)}")
+
+        result = await db.execute(select(User).where(User.email == email_clean))
+        user = result.scalar_one_or_none()
+
+    if user is None and credentials is not None:
+        # Resolve user from verified Supabase session (e.g., phone-number login with empty email payload)
+        user = await verify_supabase_token(credentials, db)
+        if user and user.email and not email_clean:
+            await auth_backoff_tracker.reset_key(f"account:{user.email.strip().lower()}")
+            await auth_backoff_tracker.reset_key(f"ip:{get_client_ip(request)}")
 
     if not user:
-        return {"success": True, "must_change_password": False, "is_verified": True}
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to complete login verification.",
+        )
 
     if user.is_banned:
         raise HTTPException(
