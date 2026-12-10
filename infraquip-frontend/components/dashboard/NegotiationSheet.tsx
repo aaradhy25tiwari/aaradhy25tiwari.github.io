@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { Check, FileSpreadsheet, Loader2, Send, X } from "lucide-react";
-import apiClient from "@/lib/api/client";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 import { formatDate } from "@/lib/utils";
 import type { CounterOfferItem, ListedRatesSummary } from "@/types/enquiry";
 
@@ -92,35 +92,6 @@ function getListedRateForUnit(
   }
 }
 
-function extractErrorMessage(err: unknown, fallback: string): string {
-  const anyErr = err as {
-    response?: { data?: { detail?: unknown } };
-    message?: unknown;
-  };
-  const detail = anyErr?.response?.data?.detail;
-  if (typeof detail === "string" && detail.trim()) {
-    return detail;
-  }
-  if (Array.isArray(detail) && detail.length > 0) {
-    const msgs = detail
-      .map((item) => {
-        if (typeof item === "string") return item.trim();
-        if (item && typeof item === "object" && "msg" in item && typeof (item as { msg?: unknown }).msg === "string") {
-          return (item as { msg: string }).msg.trim();
-        }
-        return null;
-      })
-      .filter((v): v is string => Boolean(v && v.trim()));
-    if (msgs.length > 0) {
-      return msgs.join("; ");
-    }
-  }
-  if (typeof anyErr?.message === "string" && anyErr.message.trim()) {
-    return anyErr.message;
-  }
-  return fallback;
-}
-
 export function NegotiationSheet({
   enquiryId,
   requirementType,
@@ -182,7 +153,7 @@ export function NegotiationSheet({
       invalidateAll();
     },
     onError: (err: unknown) => {
-      setFormError(extractErrorMessage(err, "Could not submit counter-offer"));
+      setFormError(extractApiErrorMessage(err, "Could not submit counter-offer"));
     },
   });
 
@@ -197,7 +168,7 @@ export function NegotiationSheet({
       setRespondError(null);
     },
     onError: (err: unknown) => {
-      setRespondError(extractErrorMessage(err, "Could not update counter-offer response"));
+      setRespondError(extractApiErrorMessage(err, "Could not update counter-offer response"));
     },
     onSettled: () => {
       invalidateAll();

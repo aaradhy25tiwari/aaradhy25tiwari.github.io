@@ -8,6 +8,7 @@ import { z } from "zod";
 import { Eye, EyeOff, Loader2, AlertTriangle, ShieldAlert, HardHat, Plus, Clock, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getSupabaseClient } from "@/lib/supabase/client";
+import { extractApiErrorMessage } from "@/lib/api/client";
 import Link from "next/link";
 
 const schema = z.object({
@@ -75,7 +76,7 @@ export function LoginForm() {
 
       setTempPwdSentMsg(data.message || "A verification code has been sent to your email.");
     } catch (err: any) {
-      setServerError(err?.response?.data?.detail || "Failed to request new temporary password.");
+      setServerError(extractApiErrorMessage(err, "Failed to request new temporary password."));
     } finally {
       setIsRequestingTempPwd(false);
     }
@@ -182,7 +183,7 @@ export function LoginForm() {
         }
       } catch (loginErr: any) {
         // If temporary password has expired or user is blocked
-        const errDetail = loginErr?.response?.data?.detail || loginErr?.message || "";
+        const errDetail = extractApiErrorMessage(loginErr, "");
         if (loginErr?.response?.status === 400 || errDetail.toLowerCase().includes("expired")) {
           await supabase.auth.signOut({ scope: "local" });
           setIsTempPasswordExpired(true);

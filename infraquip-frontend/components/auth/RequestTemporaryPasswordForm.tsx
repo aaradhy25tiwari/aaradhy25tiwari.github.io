@@ -8,7 +8,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Loader2, Mail, CheckCircle, KeyRound, AlertTriangle, ArrowRight, ShieldAlert, ArrowLeft, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import apiClient from "@/lib/api/client";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 
 const emailSchema = z.object({
   email: z.string().email("Enter a valid email address"),
@@ -96,7 +96,7 @@ export function RequestTemporaryPasswordForm() {
       setStep("otp");
     } catch (err: any) {
       const status = err?.response?.status;
-      const detail = err?.response?.data?.detail || err?.message || "Failed to request temporary password.";
+      const detail = extractApiErrorMessage(err, "Failed to request temporary password.");
 
       if (status === 403) {
         setIsBlocked(true);
@@ -137,7 +137,7 @@ export function RequestTemporaryPasswordForm() {
       if (activeFlowIdRef.current !== flowId || activeEmailRef.current !== currentEmail || activeStepRef.current !== "otp") {
         return;
       }
-      const detail = err?.response?.data?.detail || err?.message || "Failed to verify code.";
+      const detail = extractApiErrorMessage(err, "Failed to verify code.");
       setServerError(detail);
     }
   };
@@ -185,7 +185,7 @@ export function RequestTemporaryPasswordForm() {
       if (activeFlowIdRef.current !== flowId || activeEmailRef.current !== currentEmail || activeStepRef.current !== "otp") {
         return;
       }
-      setServerError(err?.response?.data?.detail || "Failed to resend code.");
+      setServerError(extractApiErrorMessage(err, "Failed to resend code."));
     } finally {
       if (activeFlowIdRef.current === flowId) {
         setIsResending(false);

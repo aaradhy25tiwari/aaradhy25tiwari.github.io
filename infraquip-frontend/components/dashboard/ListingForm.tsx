@@ -242,6 +242,12 @@ export function ListingForm({ machine }: ListingFormProps) {
   const [previousListingsTerms, setPreviousListingsTerms] = useState<any[]>([]);
   const [isSavingTerms, setIsSavingTerms] = useState(false);
   const [hasUnsavedRestoredEdits, setHasUnsavedRestoredEdits] = useState(false);
+  const savedRentalTermsRef = useRef<RentalTermSheet | null>(
+    (machine?.rental_term_sheet as RentalTermSheet) || null
+  );
+  const savedSaleTermsRef = useRef<SaleTermSheet | null>(
+    (machine?.sale_term_sheet as SaleTermSheet) || null
+  );
 
   const updateRentalScope = <K extends keyof RentalTermSheet>(key: K, value: RentalTermSheet[K]) => {
     setRentalTerms((prev) => ({ ...(prev || DEFAULT_RENTAL_TERMS), [key]: value }));
@@ -536,8 +542,8 @@ export function ListingForm({ machine }: ListingFormProps) {
     const applyLocation = (c: string, s: string) => {
       const cleanCity = c.trim().slice(0, 40);
       const cleanState = s.trim().slice(0, 40);
-      setValue("city", cleanCity, { shouldValidate: true });
-      setValue("state", cleanState, { shouldValidate: true });
+      setValue("city", cleanCity, { shouldValidate: true, shouldDirty: true });
+      setValue("state", cleanState, { shouldValidate: true, shouldDirty: true });
       setPincodeStatus("ok");
     };
 
@@ -958,39 +964,62 @@ export function ListingForm({ machine }: ListingFormProps) {
       if (!isEditingRoute) {
         setValue("listing_type", "rent");
       }
+      const stepListingType = watch("listing_type");
+      const requiresRentPricing = stepListingType === "rent" || stepListingType === "both";
+      const requiresSalePricing = stepListingType === "sale" || stepListingType === "both";
 
-      // Ensure min_rental_duration is properly set
-      const val = durationValue || 1;
-      const unit = durationUnit || "days";
-      const singularUnit = unit.replace(/s$/, "");
-      const formatted = `${val} ${val === 1 ? singularUnit : unit}`;
-      setValue("min_rental_duration", formatted, { shouldValidate: true });
+      if (requiresRentPricing) {
+        // Ensure min_rental_duration is properly set for rental/both listings
+        const val = durationValue || 1;
+        const unit = durationUnit || "days";
+        const singularUnit = unit.replace(/s$/, "");
+        const formatted = `${val} ${val === 1 ? singularUnit : unit}`;
+        setValue("min_rental_duration", formatted, { shouldValidate: true });
 
-      const validDuration = await trigger("min_rental_duration");
-      if (!validDuration) return;
+        const validDuration = await trigger("min_rental_duration");
+        if (!validDuration) return;
+      }
 
       if (!contactForPrice) {
-        let currentRate: number | undefined;
-        if (selectedDuration === "hourly") currentRate = watch("rental_price_hourly");
-        else if (selectedDuration === "daily") currentRate = watch("rental_price_daily");
-        else if (selectedDuration === "weekly") currentRate = watch("rental_price_weekly");
-        else if (selectedDuration === "monthly") currentRate = watch("rental_price_monthly");
+        if (requiresRentPricing) {
+          let currentRate: number | undefined;
+          if (selectedDuration === "hourly") currentRate = watch("rental_price_hourly");
+          else if (selectedDuration === "daily") currentRate = watch("rental_price_daily");
+          else if (selectedDuration === "weekly") currentRate = watch("rental_price_weekly");
+          else if (selectedDuration === "monthly") currentRate = watch("rental_price_monthly");
 
-        if (currentRate === undefined || currentRate === null || isNaN(currentRate) || currentRate <= 0) {
-          setPricingError(`Please enter a valid ${selectedDuration} rental rate or check 'Contact for price'.`);
-          return;
+          if (currentRate === undefined || currentRate === null || isNaN(currentRate) || currentRate <= 0) {
+            setPricingError(`Please enter a valid ${selectedDuration} rental rate or check 'Contact for price'.`);
+            return;
+          }
+
+          // Clean up unselected rates
+          if (selectedDuration !== "hourly") setValue("rental_price_hourly", undefined);
+          if (selectedDuration !== "daily") setValue("rental_price_daily", undefined);
+          if (selectedDuration !== "weekly") setValue("rental_price_weekly", undefined);
+          if (selectedDuration !== "monthly") setValue("rental_price_monthly", undefined);
+        } else {
+          setValue("rental_price_hourly", undefined);
+          setValue("rental_price_daily", undefined);
+          setValue("rental_price_weekly", undefined);
+          setValue("rental_price_monthly", undefined);
         }
 
-        // Clean up unselected rates
-        if (selectedDuration !== "hourly") setValue("rental_price_hourly", undefined);
-        if (selectedDuration !== "daily") setValue("rental_price_daily", undefined);
-        if (selectedDuration !== "weekly") setValue("rental_price_weekly", undefined);
-        if (selectedDuration !== "monthly") setValue("rental_price_monthly", undefined);
+        if (requiresSalePricing) {
+          const salePrice = watch("purchase_price");
+          if (salePrice === undefined || salePrice === null || isNaN(salePrice) || salePrice <= 0) {
+            setPricingError("Please enter a valid purchase price or check 'Contact for price'.");
+            return;
+          }
+        }
       } else {
         setValue("rental_price_hourly", undefined);
         setValue("rental_price_daily", undefined);
         setValue("rental_price_weekly", undefined);
         setValue("rental_price_monthly", undefined);
+        if (requiresSalePricing) {
+          setValue("purchase_price", undefined);
+        }
       }
     }
 
@@ -1007,10 +1036,38 @@ export function ListingForm({ machine }: ListingFormProps) {
       scrollToTop();
       return;
     }
-    if (fieldErrors.listing_type || fieldErrors.min_rental_duration || fieldErrors.rental_price_hourly || fieldErrors.rental_price_daily || fieldErrors.rental_price_weekly || fieldErrors.rental_price_monthly) {
+    if (fieldErrors.listing_type || fieldErrors.min_rental_duration || fieldErrors.purchase_price || fieldErrors.rental_price_hourly || fieldErrors.rental_price_daily || fieldErrors.rental_price_weekly || fieldErrors.rental_price_monthly) {
       setStep(1);
       scrollToTop();
       return;
+    }
+  };
+
+  const hasTermSheetChanges =
+    JSON.stringify(rentalTerms ?? null) !== JSON.stringify(savedRentalTermsRef.current) ||
+    JSON.stringify(saleTerms ?? null) !== JSON.stringify(savedSaleTermsRef.current);
+
+  const finalizeSavedBaseline = (
+    submittedValues: FormData,
+    submittedRental: RentalTermSheet | null,
+    submittedSale: SaleTermSheet | null
+  ) => {
+    savedRentalTermsRef.current = submittedRental ?? null;
+    savedSaleTermsRef.current = submittedSale ?? null;
+    if (JSON.stringify(getValues()) === JSON.stringify(submittedValues)) {
+      setHasUnsavedRestoredEdits(false);
+      reset(submittedValues);
+    } else {
+      // Preserve edits made while request was in flight so they remain dirty until saved
+      setHasUnsavedRestoredEdits(true);
+      reset(submittedValues, { keepValues: true, keepErrors: true });
+    }
+  };
+
+  const clearSavedDraftIfCreateFlow = () => {
+    if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+    if (!isEditingRoute) {
+      localStorage.removeItem(DRAFT_KEY);
     }
   };
 
@@ -1061,11 +1118,14 @@ export function ListingForm({ machine }: ListingFormProps) {
         );
       }
 
+      const submittedSnapshot = getValues();
+      const submittedRental = (cleanPayload.rental_term_sheet as RentalTermSheet | null) ?? null;
+      const submittedSale = (cleanPayload.sale_term_sheet as SaleTermSheet | null) ?? null;
+
       const targetEditId = machine?.id || savedId;
       if (isEditing && targetEditId) {
         await apiClient.put(`/vendor/listings/${targetEditId}`, cleanPayload);
-        setHasUnsavedRestoredEdits(false);
-        reset(getValues());
+        finalizeSavedBaseline(submittedSnapshot, submittedRental, submittedSale);
         await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetEditId] });
         await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
         if (saveAction === "photos") {
@@ -1074,9 +1134,7 @@ export function ListingForm({ machine }: ListingFormProps) {
           setStep(3); // Advance to Photos step
           scrollToTop();
         } else {
-          if (!isEditingRoute) {
-            localStorage.removeItem(DRAFT_KEY);
-          }
+          clearSavedDraftIfCreateFlow();
           setDone(true);
           scrollToTop();
           setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
@@ -1084,13 +1142,12 @@ export function ListingForm({ machine }: ListingFormProps) {
       } else {
         const { data } = await apiClient.post<Machine>("/vendor/listings", cleanPayload);
         setSavedId(data.id);
-        setHasUnsavedRestoredEdits(false);
-        reset(getValues());
+        finalizeSavedBaseline(submittedSnapshot, submittedRental, submittedSale);
         await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
         localStorage.setItem(
           DRAFT_KEY,
           JSON.stringify({
-            ...allValues,
+            ...submittedSnapshot,
             saved_id: data.id,
             rental_term_sheet: rentalTerms,
             sale_term_sheet: saleTerms,
@@ -1144,7 +1201,7 @@ export function ListingForm({ machine }: ListingFormProps) {
     setIsSavingTerms(true);
     setServerError(null);
     try {
-      const needsFullFormSave = isDirty || hasUnsavedRestoredEdits;
+      const needsFullFormSave = isDirty || hasUnsavedRestoredEdits || hasTermSheetChanges;
       if (needsFullFormSave) {
         if (!(await trigger(stepFields[0]))) {
           setStep(0);
@@ -1164,10 +1221,14 @@ export function ListingForm({ machine }: ListingFormProps) {
           setIsSavingTerms(false);
           return;
         }
-        const fullPayload = buildFullUpdatePayload(getValues());
+        const submittedSnapshot = getValues();
+        const fullPayload = buildFullUpdatePayload(submittedSnapshot);
         await apiClient.put(`/vendor/listings/${targetId}`, fullPayload);
-        setHasUnsavedRestoredEdits(false);
-        reset(getValues());
+        finalizeSavedBaseline(
+          submittedSnapshot,
+          (fullPayload.rental_term_sheet as RentalTermSheet | null) ?? null,
+          (fullPayload.sale_term_sheet as SaleTermSheet | null) ?? null
+        );
       } else {
         const currentListingType = watch("listing_type");
         const isRent = currentListingType === "rent" || currentListingType === "both";
@@ -1182,12 +1243,12 @@ export function ListingForm({ machine }: ListingFormProps) {
           sale_term_sheet: finalSaleTerms,
           has_custom_terms: hasCustom,
         });
-      }
-      if (!isEditingRoute) {
-        localStorage.removeItem(DRAFT_KEY);
+        savedRentalTermsRef.current = finalRentalTerms;
+        savedSaleTermsRef.current = finalSaleTerms;
       }
       await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetId] });
       await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
+      clearSavedDraftIfCreateFlow();
       setDone(true);
       scrollToTop();
       setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
@@ -1203,7 +1264,7 @@ export function ListingForm({ machine }: ListingFormProps) {
 
   const handleStep3SaveAndExit = async () => {
     const targetId = savedId || machine?.id;
-    if ((isDirty || hasUnsavedRestoredEdits) && targetId) {
+    if ((isDirty || hasUnsavedRestoredEdits || hasTermSheetChanges) && targetId) {
       if (!(await trigger(stepFields[0]))) {
         setStep(0);
         scrollToTop();
@@ -1222,12 +1283,14 @@ export function ListingForm({ machine }: ListingFormProps) {
       setIsSavingTerms(true);
       setServerError(null);
       try {
-        await apiClient.put(`/vendor/listings/${targetId}`, buildFullUpdatePayload(getValues()));
-        setHasUnsavedRestoredEdits(false);
-        reset(getValues());
-        if (!isEditingRoute) {
-          localStorage.removeItem(DRAFT_KEY);
-        }
+        const submittedSnapshot = getValues();
+        const fullPayload = buildFullUpdatePayload(submittedSnapshot);
+        await apiClient.put(`/vendor/listings/${targetId}`, fullPayload);
+        finalizeSavedBaseline(
+          submittedSnapshot,
+          (fullPayload.rental_term_sheet as RentalTermSheet | null) ?? null,
+          (fullPayload.sale_term_sheet as SaleTermSheet | null) ?? null
+        );
         await queryClient.invalidateQueries({ queryKey: ["vendor-listing", targetId] });
         await queryClient.invalidateQueries({ queryKey: ["vendor-listings"] });
       } catch (err: any) {
@@ -1238,9 +1301,8 @@ export function ListingForm({ machine }: ListingFormProps) {
       } finally {
         setIsSavingTerms(false);
       }
-    } else if (!isEditingRoute) {
-      localStorage.removeItem(DRAFT_KEY);
     }
+    clearSavedDraftIfCreateFlow();
     setDone(true);
     setTimeout(() => router.push("/dashboard/vendor/listings"), 1500);
   };
@@ -1263,6 +1325,8 @@ export function ListingForm({ machine }: ListingFormProps) {
     setCustomModel("");
     setRentalTerms(null);
     setSaleTerms(null);
+    savedRentalTermsRef.current = null;
+    savedSaleTermsRef.current = null;
     setSavedId(null);
     setHasUnsavedRestoredEdits(false);
     reset(EMPTY_FORM_VALUES);
@@ -1358,7 +1422,7 @@ export function ListingForm({ machine }: ListingFormProps) {
       {/* Step indicator */}
       <div className="flex items-center gap-2">
         {STEPS.map((s, i) => {
-          const isAccessible = i <= step || (isEditing && !(isDirty || hasUnsavedRestoredEdits));
+          const isAccessible = i <= step || (isEditing && !(isDirty || hasUnsavedRestoredEdits || hasTermSheetChanges));
           return (
             <div key={s.id} className="flex items-center gap-2 flex-1">
               <button
@@ -1841,49 +1905,70 @@ export function ListingForm({ machine }: ListingFormProps) {
                 <Field label="Listing Type *" error={errors.listing_type?.message}>
                   <Select error={!!errors.listing_type} {...register("listing_type")} defaultValue="rent">
                     <option value="rent">For Rent</option>
+                    {isEditingRoute && machine?.listing_type === "sale" && <option value="sale">For Sale</option>}
+                    {isEditingRoute && machine?.listing_type === "both" && <option value="both">For Rent &amp; Sale</option>}
                   </Select>
                 </Field>
 
-                <Field 
-                  label="Minimum Rental Duration *" 
-                  error={errors.min_rental_duration?.message}
-                  hint="Set minimum period (e.g. 2 weeks, 3 months, 5 days, 12 hours)"
-                >
-                  <div className="grid grid-cols-[1fr_1.4fr] gap-2.5">
-                    <Input
-                      type="number"
-                      min={1}
-                      max={365}
-                      placeholder="e.g. 2"
-                      value={durationValue}
-                      onChange={(e) => {
-                        const val = e.target.value === "" ? "" : Math.max(1, parseInt(e.target.value, 10) || 1);
-                        handleDurationChange(val, durationUnit);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "-" || e.key === "e" || e.key === "+" || e.key === ".") e.preventDefault();
-                      }}
-                      error={!!errors.min_rental_duration}
-                    />
-                    <Select
-                      value={durationUnit}
-                      onChange={(e) => {
-                        const unit = e.target.value as "hours" | "days" | "weeks" | "months";
-                        handleDurationChange(durationValue === "" ? 1 : durationValue, unit);
-                      }}
-                      error={!!errors.min_rental_duration}
-                    >
-                      <option value="days">Days</option>
-                      <option value="weeks">Weeks</option>
-                      <option value="months">Months</option>
-                      <option value="hours">Hours</option>
-                    </Select>
-                  </div>
-                </Field>
+                {(listingType === "rent" || listingType === "both") && (
+                  <Field 
+                    label="Minimum Rental Duration *" 
+                    error={errors.min_rental_duration?.message}
+                    hint="Set minimum period (e.g. 2 weeks, 3 months, 5 days, 12 hours)"
+                  >
+                    <div className="grid grid-cols-[1fr_1.4fr] gap-2.5">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={365}
+                        placeholder="e.g. 2"
+                        value={durationValue}
+                        onChange={(e) => {
+                          const val = e.target.value === "" ? "" : Math.max(1, parseInt(e.target.value, 10) || 1);
+                          handleDurationChange(val, durationUnit);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "-" || e.key === "e" || e.key === "+" || e.key === ".") e.preventDefault();
+                        }}
+                        error={!!errors.min_rental_duration}
+                      />
+                      <Select
+                        value={durationUnit}
+                        onChange={(e) => {
+                          const unit = e.target.value as "hours" | "days" | "weeks" | "months";
+                          handleDurationChange(durationValue === "" ? 1 : durationValue, unit);
+                        }}
+                        error={!!errors.min_rental_duration}
+                      >
+                        <option value="days">Days</option>
+                        <option value="weeks">Weeks</option>
+                        <option value="months">Months</option>
+                        <option value="hours">Hours</option>
+                      </Select>
+                    </div>
+                  </Field>
+                )}
               </div>
 
+              {!contactForPrice && (listingType === "sale" || listingType === "both") && (
+                <div className="rounded-2xl border border-border bg-card/60 p-5">
+                  <Field label="Purchase Price (₹) *" error={errors.purchase_price?.message} hint="Outright sale price for this equipment">
+                    <Input
+                      type="number"
+                      placeholder="e.g. 2500000"
+                      min={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "-" || e.key === "e" || e.key === "+") e.preventDefault();
+                      }}
+                      error={!!errors.purchase_price}
+                      {...register("purchase_price", { valueAsNumber: true })}
+                    />
+                  </Field>
+                </div>
+              )}
+
               {/* ── Single Rate Duration Selector for Rent ── */}
-              {!contactForPrice && (
+              {!contactForPrice && (listingType === "rent" || listingType === "both") && (
                 <div className="space-y-4 rounded-2xl border border-border bg-card/60 p-5">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div>

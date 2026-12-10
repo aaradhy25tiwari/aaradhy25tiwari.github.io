@@ -141,4 +141,37 @@ apiClient.interceptors.response.use(
   }
 );
 
+/**
+ * Safely extract a displayable string error message from an API error (handles
+ * string details, FastAPI 422 validation object/detail arrays, and standard Errors).
+ */
+export function extractApiErrorMessage(err: unknown, fallback = "Something went wrong. Please try again."): string {
+  const anyErr = err as {
+    response?: { data?: { detail?: unknown } };
+    message?: unknown;
+  };
+  const detail = anyErr?.response?.data?.detail;
+  if (typeof detail === "string" && detail.trim()) {
+    return detail.trim();
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object" && "msg" in item && typeof (item as { msg?: unknown }).msg === "string") {
+          return (item as { msg: string }).msg.trim();
+        }
+        return null;
+      })
+      .filter((v): v is string => Boolean(v && v.trim()));
+    if (msgs.length > 0) {
+      return msgs.join("; ");
+    }
+  }
+  if (typeof anyErr?.message === "string" && anyErr.message.trim()) {
+    return anyErr.message.trim();
+  }
+  return fallback;
+}
+
 export default apiClient;

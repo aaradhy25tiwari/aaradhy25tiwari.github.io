@@ -199,7 +199,7 @@ async def login_failed(
 
 # ── POST /auth/login-success ──────────────────────────────────
 class LoginSuccessRequest(BaseModel):
-    email: EmailStr
+    email: str = Field(default="", max_length=255)
 
 
 @router.post("/login-success", status_code=status.HTTP_200_OK)
@@ -210,7 +210,9 @@ async def login_success(
 ):
     """Handle successful login: activate/verify user, reset failed attempts counter & rate limit backoffs."""
     from datetime import datetime, timezone
-    email_clean = str(payload.email).strip().lower()
+    email_clean = str(payload.email or "").strip().lower()
+    if not email_clean or "@" not in email_clean:
+        return {"success": True, "must_change_password": False, "is_verified": True}
     await auth_backoff_tracker.reset_key(f"account:{email_clean}")
     await auth_backoff_tracker.reset_key(f"ip:{get_client_ip(request)}")
 
