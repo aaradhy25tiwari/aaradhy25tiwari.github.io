@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -45,6 +46,7 @@ export function ChangePasswordForm() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [needsReLogin, setNeedsReLogin] = useState(false);
 
   const {
     register,
@@ -63,20 +65,81 @@ export function ChangePasswordForm() {
 
   const onSubmit = async (data: FormData) => {
     setServerError(null);
+    setNeedsReLogin(false);
     try {
+      const { data: priorSessionData } = await supabase.auth
+        .getSession()
+        .catch(() => ({ data: { session: null } }));
+      const priorUser = priorSessionData?.session?.user;
+      const loginEmail = priorUser?.email ?? "";
+      const loginPhone = priorUser?.phone ?? "";
+      const priorRole =
+        priorUser?.user_metadata?.role ??
+        priorUser?.app_metadata?.role ??
+        "customer";
+
       await apiClient.post("/auth/change-password", {
         new_password: data.new_password,
         confirm_password: data.confirm_password,
       });
 
+      // Refresh local Supabase session metadata so stale flags cannot persist on return
+      type SupabaseUserType = Awaited<
+        ReturnType<typeof supabase.auth.getUser>
+      >["data"]["user"];
+      let activeUser: SupabaseUserType = null;
+
+      try {
+        const { data: refreshData, error: refreshError } =
+          await supabase.auth.refreshSession();
+        if (!refreshError) {
+          activeUser = refreshData?.user ?? refreshData?.session?.user ?? null;
+        }
+      } catch {
+        activeUser = null;
+      }
+
+      if (!activeUser) {
+        // Check if existing access token remains usable server-side despite proactive refresh failure
+        try {
+          const { data: currentUserData } = await supabase.auth.getUser();
+          activeUser = currentUserData?.user ?? null;
+        } catch {
+          activeUser = null;
+        }
+      }
+
+      if (!activeUser) {
+        // Reauthenticate with the newly set password if refresh/session was revoked on password change
+        const credentials = loginEmail
+          ? { email: loginEmail, password: data.new_password }
+          : loginPhone
+            ? { phone: loginPhone, password: data.new_password }
+            : null;
+        if (credentials) {
+          try {
+            const { data: reauthData, error: reauthError } =
+              await supabase.auth.signInWithPassword(credentials);
+            if (!reauthError) {
+              activeUser = reauthData?.user ?? reauthData?.session?.user ?? null;
+            }
+          } catch {
+            activeUser = null;
+          }
+        }
+      }
+
       setDone(true);
 
-      // Refresh local Supabase session metadata so stale flags cannot persist on return
-      await supabase.auth.refreshSession().catch(() => {});
+      if (!activeUser) {
+        setNeedsReLogin(true);
+        return;
+      }
 
-      // Determine role from Supabase session metadata
-      const { data: { user } } = await supabase.auth.getUser();
-      const role = user?.user_metadata?.role ?? "customer";
+      const role =
+        activeUser.user_metadata?.role ??
+        activeUser.app_metadata?.role ??
+        priorRole;
 
       setTimeout(() => {
         router.refresh();
@@ -102,7 +165,18 @@ export function ChangePasswordForm() {
           </div>
         </div>
         <h2 className="font-bold text-xl">Password updated!</h2>
-        <p className="text-muted-foreground text-sm">Redirecting you to your dashboard…</p>
+        {needsReLogin ? (
+          <div className="space-y-4">
+            <p className="text-muted-foreground text-sm">
+              Your session expired during password update. Please log in with your new password to continue.
+            </p>
+            <Button asChild className="w-full btn-amber-glow" size="lg">
+              <Link href="/login">Continue to Log In →</Link>
+            </Button>
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-sm">Redirecting you to your dashboard…</p>
+        )}
       </div>
     );
   }
