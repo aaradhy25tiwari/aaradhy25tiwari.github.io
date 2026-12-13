@@ -71,14 +71,19 @@ export function ChangePasswordForm() {
 
       setDone(true);
 
+      // Refresh local Supabase session metadata so stale flags cannot persist on return
+      await supabase.auth.refreshSession().catch(() => {});
+
       // Determine role from Supabase session metadata
       const { data: { user } } = await supabase.auth.getUser();
       const role = user?.user_metadata?.role ?? "customer";
 
       setTimeout(() => {
+        router.refresh();
         router.replace(
           role === "vendor" ? "/dashboard/vendor"
           : role === "broker" ? "/dashboard/broker"
+          : role === "admin" ? "/admin"
           : "/dashboard/customer"
         );
       }, 2000);

@@ -27,7 +27,7 @@ def _send_resend(to: str, subject: str, html: str) -> bool:
     try:
         import resend
         resend.api_key = settings.RESEND_API_KEY
-        from_email = settings.RESEND_FROM_EMAIL or "noreply@infraquip.in"
+        from_email = settings.RESEND_FROM_EMAIL or "noreply@mail.infraquip.in"
         from_name = settings.RESEND_FROM_NAME or "InfraQuip"
         resp = resend.Emails.send({
             "from": f"{from_name} <{from_email}>",
@@ -780,14 +780,14 @@ def get_from_email_for_provider(provider: str | None = None, dispatch_result: An
             chosen = (provider or settings.EMAIL_PROVIDER).lower()
 
     if chosen == "resend":
-        return settings.RESEND_FROM_EMAIL or "noreply@infraquip.in"
+        return settings.RESEND_FROM_EMAIL or "noreply@mail.infraquip.in"
     if chosen == "brevo":
         return getattr(settings, "BREVO_FROM_EMAIL", "") or settings.SMTP_FROM_EMAIL or "noreply@infraquip.in"
     if chosen == "smtp":
         return settings.SMTP_FROM_EMAIL or settings.SMTP_USER or "noreply@infraquip.in"
     if chosen == "auto":
         if settings.RESEND_API_KEY:
-            return settings.RESEND_FROM_EMAIL or "noreply@infraquip.in"
+            return settings.RESEND_FROM_EMAIL or "noreply@mail.infraquip.in"
         if getattr(settings, "BREVO_API_KEY", ""):
             return getattr(settings, "BREVO_FROM_EMAIL", "") or settings.SMTP_FROM_EMAIL or "noreply@infraquip.in"
         if settings.SMTP_HOST and settings.SMTP_USER:

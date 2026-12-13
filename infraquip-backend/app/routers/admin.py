@@ -959,6 +959,7 @@ async def reactivate_user(
             user.email,
             temp_password,
             current_auth_uid=user.auth_uid,
+            must_change_password=True,
         )
     except Exception as e:
         logger.error("Failed to update auth credentials for reactivation: %s", e)
@@ -1041,6 +1042,7 @@ async def reissue_user_temporary_password(
             user.email,
             temp_password,
             current_auth_uid=user.auth_uid,
+            must_change_password=True,
         )
     except Exception as e:
         logger.error("Failed to sync Supabase user for %s: %s", user.email, e)

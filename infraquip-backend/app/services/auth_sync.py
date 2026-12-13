@@ -13,17 +13,23 @@ def sync_supabase_user_password(
     email: str,
     password: str,
     current_auth_uid: Optional[uuid.UUID] = None,
+    must_change_password: Optional[bool] = None,
 ) -> tuple[uuid.UUID, bool]:
     """
     Updates the password for an existing Supabase user, or creates/reconciles one if auth_uid is missing.
     Returns (auth_uid, was_created).
     """
     email_clean = email.strip().lower()
+    metadata_update = (
+        {"app_metadata": {"must_change_password": must_change_password}}
+        if must_change_password is not None
+        else {}
+    )
     if current_auth_uid:
         try:
             supabase.auth.admin.update_user_by_id(
                 str(current_auth_uid),
-                {"password": password},
+                {"password": password, **metadata_update},
             )
             return current_auth_uid, False
         except Exception as e:
@@ -39,6 +45,7 @@ def sync_supabase_user_password(
             "email": email_clean,
             "password": password,
             "email_confirm": True,
+            **metadata_update,
         })
         return uuid.UUID(resp.user.id), True
     except Exception as create_err:
@@ -56,7 +63,7 @@ def sync_supabase_user_password(
                         matched_id = uuid.UUID(str(ext_user.id))
                         supabase.auth.admin.update_user_by_id(
                             str(matched_id),
-                            {"password": password},
+                            {"password": password, **metadata_update},
                         )
                         return matched_id, False
                 if len(users_page) < per_page:

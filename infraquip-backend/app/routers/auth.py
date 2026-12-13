@@ -92,7 +92,10 @@ async def change_password(
     try:
         supabase.auth.admin.update_user_by_id(
             str(current_user.auth_uid),
-            {"password": payload.new_password},
+            {
+                "password": payload.new_password,
+                "app_metadata": {"must_change_password": False},
+            },
         )
     except Exception as e:
         logger.error(f"Supabase password update failed for user {current_user.id}: {e}")
@@ -471,6 +474,7 @@ async def verify_temporary_password_otp(
             user.email,
             temp_password,
             current_auth_uid=user.auth_uid,
+            must_change_password=True,
         )
     except Exception as e:
         logger.error("Failed to sync Supabase password for %s: %s", user.email, e)
@@ -823,6 +827,7 @@ async def reset_password(
             user.email,
             payload.new_password,
             current_auth_uid=user.auth_uid,
+            must_change_password=False,
         )
         user.auth_uid = auth_uid
     except Exception as e:

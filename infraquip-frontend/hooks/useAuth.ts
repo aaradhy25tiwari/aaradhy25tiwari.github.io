@@ -78,7 +78,8 @@ export function useAuth() {
         if (session?.user) {
           const sbUser = session.user;
           const meta = sbUser.user_metadata ?? {};
-          setState({
+          const appMeta = sbUser.app_metadata ?? {};
+          setState((prev) => ({
             user: {
               id: sbUser.id,
               email: sbUser.email ?? "",
@@ -86,11 +87,17 @@ export function useAuth() {
               phone: meta.phone ?? sbUser.phone ?? "",
               role: meta.role ?? "customer",
               avatar_url: meta.avatar_url ?? null,
+              must_change_password:
+                typeof appMeta.must_change_password === "boolean"
+                  ? appMeta.must_change_password
+                  : typeof meta.must_change_password === "boolean"
+                    ? meta.must_change_password
+                    : Boolean(prev.user?.must_change_password),
               is_active: true,
             } as unknown as User,
             loading: false,
             error: null,
-          });
+          }));
           return;
         }
 

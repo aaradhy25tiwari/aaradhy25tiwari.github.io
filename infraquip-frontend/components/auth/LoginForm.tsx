@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Eye, EyeOff, Loader2, AlertTriangle, ShieldAlert, HardHat, Plus, Clock, KeyRound } from "lucide-react";
+import { Eye, EyeOff, Loader2, AlertTriangle, ShieldAlert, Plus, Clock, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { extractApiErrorMessage } from "@/lib/api/client";
@@ -218,21 +218,9 @@ export function LoginForm() {
 
   return (
     <div className="card-surface p-6 sm:p-8">
-      {/* Vendor Portal Tab Switcher */}
+      {/* Vendor Portal Banner */}
       {isVendorRole && (
-        <div className="mb-6 space-y-3">
-          <div className="flex rounded-xl bg-muted p-1 border border-border">
-            <div className="flex-1 py-2 text-center text-xs font-bold rounded-lg bg-background text-foreground shadow-sm flex items-center justify-center gap-1.5">
-              <HardHat className="h-3.5 w-3.5 text-amber-500" />
-              Vendor Log In
-            </div>
-            <Link
-              href="/register?role=vendor"
-              className="flex-1 py-2 text-center text-xs font-semibold rounded-lg text-muted-foreground hover:text-foreground transition-colors"
-            >
-              Register as Vendor
-            </Link>
-          </div>
+        <div className="mb-6">
           <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs flex items-center gap-2 text-amber-600 dark:text-amber-400">
             <span>🚜 Sign in to list and manage your equipment fleet.</span>
           </div>
@@ -459,8 +447,8 @@ export function LoginForm() {
       ) : (
         <p className="text-center text-xs text-muted-foreground pt-4 border-t border-border mt-5">
           Own heavy equipment?{" "}
-          <Link href="/login?role=vendor" className="text-primary hover:underline font-semibold">
-            Vendor Sign In / Register to List Machines →
+          <Link href="/register?role=vendor" className="text-primary hover:underline font-semibold">
+            Register
           </Link>
         </p>
       )}

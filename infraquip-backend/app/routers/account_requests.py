@@ -431,6 +431,7 @@ async def approve_account_request(
             req.email,
             temp_password,
             current_auth_uid=req.supabase_user_id,
+            must_change_password=True,
         )
     except Exception as e:
         logger.error(f"Supabase user creation failed for account request {req.email}: {e}")
