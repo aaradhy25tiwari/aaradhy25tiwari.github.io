@@ -76,7 +76,19 @@ export function useAuth() {
 
         const session = sessionData?.session;
         if (session?.user) {
-          const sbUser = session.user;
+          let sbUser = session.user;
+          // If the stored session claims must_change_password, verify against server-side user
+          // metadata in case a password change updated the server before storage refreshed
+          if (sbUser.app_metadata?.must_change_password === true) {
+            try {
+              const { data: freshUserData } = await supabase.auth.getUser();
+              if (freshUserData?.user) {
+                sbUser = freshUserData.user;
+              }
+            } catch {
+              /* retain stored session user on network error */
+            }
+          }
           const meta = sbUser.user_metadata ?? {};
           const appMeta = sbUser.app_metadata ?? {};
           setState((prev) => ({

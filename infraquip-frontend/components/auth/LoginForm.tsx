@@ -447,7 +447,14 @@ export function LoginForm() {
       ) : (
         <p className="text-center text-xs text-muted-foreground pt-4 border-t border-border mt-5">
           Own heavy equipment?{" "}
-          <Link href="/login?role=vendor" className="text-primary hover:underline font-semibold">
+          <Link
+            href={
+              safeRedirect
+                ? `/login?role=vendor&redirect=${encodeURIComponent(safeRedirect)}`
+                : "/login?role=vendor"
+            }
+            className="text-primary hover:underline font-semibold"
+          >
             Vendor Sign In
           </Link>
           {" · "}

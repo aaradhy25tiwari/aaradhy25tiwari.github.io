@@ -92,25 +92,16 @@ export function ChangePasswordForm() {
       try {
         const { data: refreshData, error: refreshError } =
           await supabase.auth.refreshSession();
-        if (!refreshError) {
-          activeUser = refreshData?.user ?? refreshData?.session?.user ?? null;
+        if (!refreshError && refreshData?.session) {
+          activeUser = refreshData.user ?? refreshData.session.user ?? null;
         }
       } catch {
         activeUser = null;
       }
 
       if (!activeUser) {
-        // Check if existing access token remains usable server-side despite proactive refresh failure
-        try {
-          const { data: currentUserData } = await supabase.auth.getUser();
-          activeUser = currentUserData?.user ?? null;
-        } catch {
-          activeUser = null;
-        }
-      }
-
-      if (!activeUser) {
-        // Reauthenticate with the newly set password if refresh/session was revoked on password change
+        // Refresh failed or did not replace the stored session; reauthenticate with the new password
+        // so stored session tokens and app_metadata claims are freshly issued before navigation
         const credentials = loginEmail
           ? { email: loginEmail, password: data.new_password }
           : loginPhone
@@ -120,12 +111,22 @@ export function ChangePasswordForm() {
           try {
             const { data: reauthData, error: reauthError } =
               await supabase.auth.signInWithPassword(credentials);
-            if (!reauthError) {
-              activeUser = reauthData?.user ?? reauthData?.session?.user ?? null;
+            if (!reauthError && reauthData?.session) {
+              activeUser = reauthData.user ?? reauthData.session.user ?? null;
             }
           } catch {
             activeUser = null;
           }
+        }
+      }
+
+      if (!activeUser) {
+        // Fall back to server-side user check only if reauthentication wasn't possible
+        try {
+          const { data: currentUserData } = await supabase.auth.getUser();
+          activeUser = currentUserData?.user ?? null;
+        } catch {
+          activeUser = null;
         }
       }
 
