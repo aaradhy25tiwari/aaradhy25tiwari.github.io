@@ -2081,7 +2081,7 @@ async def admin_list_enquiries(
             joinedload(Enquiry.customer),
             joinedload(Enquiry.vendor),
         )
-        .order_by(Enquiry.created_at.desc())
+        .order_by(Enquiry.created_at.desc(), Enquiry.id.desc())
     )
     if status_filter:
         try:
