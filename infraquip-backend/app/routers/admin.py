@@ -2070,8 +2070,10 @@ async def admin_list_enquiries(
     admin: AdminUser,
     db: DBSession,
     status_filter: Optional[str] = Query(None, alias="status"),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=100),
 ):
-    """List all platform enquiries for admin monitoring."""
+    """List platform enquiries for admin monitoring with bounded pagination."""
     stmt = (
         select(Enquiry)
         .options(
@@ -2088,6 +2090,7 @@ async def admin_list_enquiries(
             raise HTTPException(status_code=400, detail="Invalid status filter.")
         stmt = stmt.where(Enquiry.status == status_enum)
 
+    stmt = stmt.offset((page - 1) * per_page).limit(per_page)
     result = await db.execute(stmt)
     enquiries = result.unique().scalars().all()
     return [_serialize_admin_enquiry(e) for e in enquiries]
