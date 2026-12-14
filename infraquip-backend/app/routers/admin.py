@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload, joinedload
 from app.deps import AdminUser, DBSession
 from app.models.machine import Machine, MachineStatus, MachineDocument, Category, SubCategory, EquipmentMasterCatalog
 from app.models.user import User, UserRole, VendorProfile
-from app.models.enquiry import Enquiry
+from app.models.enquiry import Enquiry, EnquiryStatus
 from app.models.analytics import PlatformAnalytics, Notification
 from app.models.subscription import Subscription, SubscriptionStatus
 from app.schemas.admin import (
@@ -2033,3 +2033,113 @@ async def admin_test_email(
         "has_smtp_user": bool(settings.SMTP_USER),
         "from_email": from_email,
     }
+
+
+def _serialize_admin_enquiry(e: Enquiry) -> Dict[str, Any]:
+    return {
+        "id": str(e.id),
+        "enquiry_number": e.enquiry_number,
+        "requirement_type": e.requirement_type.value if hasattr(e.requirement_type, "value") else str(e.requirement_type),
+        "status": e.status.value if hasattr(e.status, "value") else str(e.status),
+        "machine_id": str(e.machine_id) if e.machine_id else None,
+        "machine_title": e.machine.title if e.machine else "General Equipment Procurement",
+        "customer_id": str(e.customer_id) if e.customer_id else None,
+        "customer_name": e.customer.full_name if e.customer else (e.customer_company or "Unknown Customer"),
+        "customer_email": e.customer.email if e.customer else None,
+        "customer_phone": e.customer.phone if e.customer else None,
+        "customer_company": e.customer_company,
+        "vendor_id": str(e.vendor_id) if e.vendor_id else None,
+        "vendor_name": e.vendor.full_name if e.vendor else "Platform Sourcing",
+        "vendor_email": e.vendor.email if e.vendor else None,
+        "vendor_phone": e.vendor.phone if e.vendor else None,
+        "location_of_use": e.location_of_use,
+        "pincode": getattr(e, "pincode", None),
+        "required_from": str(e.required_from) if e.required_from else None,
+        "duration_unit": getattr(e, "duration_unit", None),
+        "duration_value": getattr(e, "duration_value", None),
+        "required_duration_days": e.required_duration_days,
+        "message": e.message,
+        "created_at": e.created_at.isoformat() if e.created_at else None,
+    }
+
+
+@router.get("/enquiries")
+@limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
+async def admin_list_enquiries(
+    request: Request,
+    admin: AdminUser,
+    db: DBSession,
+    status_filter: Optional[str] = Query(None, alias="status"),
+):
+    """List all platform enquiries for admin monitoring."""
+    stmt = (
+        select(Enquiry)
+        .options(
+            joinedload(Enquiry.machine),
+            joinedload(Enquiry.customer),
+            joinedload(Enquiry.vendor),
+        )
+        .order_by(Enquiry.created_at.desc())
+    )
+    if status_filter:
+        try:
+            status_enum = EnquiryStatus(status_filter)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid status filter.")
+        stmt = stmt.where(Enquiry.status == status_enum)
+
+    result = await db.execute(stmt)
+    enquiries = result.unique().scalars().all()
+    return [_serialize_admin_enquiry(e) for e in enquiries]
+
+
+@router.get("/enquiries/{enquiry_id}")
+@limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
+async def admin_get_enquiry(
+    enquiry_id: str,
+    request: Request,
+    admin: AdminUser,
+    db: DBSession,
+):
+    """Fetch full details, messages, and negotiation history for an enquiry (admin view)."""
+    from app.routers.enquiries import extract_listed_rates
+
+    try:
+        enquiry_uuid = uuid.UUID(enquiry_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid enquiry ID format.")
+
+    result = await db.execute(
+        select(Enquiry)
+        .options(
+            selectinload(Enquiry.messages),
+            joinedload(Enquiry.machine),
+            joinedload(Enquiry.customer),
+            joinedload(Enquiry.vendor),
+        )
+        .where(Enquiry.id == enquiry_uuid)
+    )
+    enquiry = result.unique().scalar_one_or_none()
+    if not enquiry:
+        raise HTTPException(status_code=404, detail="Enquiry not found.")
+
+    base = _serialize_admin_enquiry(enquiry)
+    base["listed_rates"] = extract_listed_rates(enquiry.machine)
+    base["negotiation_offers"] = getattr(enquiry, "negotiation_offers", None) or []
+    base["messages"] = [
+        {
+            "id": str(m.id),
+            "sender_id": str(m.sender_id),
+            "sender_role": (
+                "customer"
+                if str(m.sender_id) == str(enquiry.customer_id)
+                else "vendor"
+                if str(m.sender_id) == str(enquiry.vendor_id)
+                else "admin"
+            ),
+            "message_text": m.message_text,
+            "created_at": m.created_at.isoformat() if m.created_at else None,
+        }
+        for m in sorted(enquiry.messages, key=lambda x: x.created_at)
+    ]
+    return base

@@ -2,16 +2,29 @@
 
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { Loader2, MessageSquare } from "lucide-react";
+import { Loader2, MessageSquare, AlertTriangle, RefreshCw } from "lucide-react";
 import apiClient from "@/lib/api/client";
 import { formatRelativeTime, cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+
+interface AdminEnquiryItem {
+  id: string;
+  enquiry_number?: string | null;
+  requirement_type?: string | null;
+  machine_title?: string | null;
+  customer_name?: string | null;
+  vendor_name?: string | null;
+  status: string;
+  location_of_use?: string | null;
+  created_at?: string | null;
+}
 
 export default function AdminEnquiriesPage() {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery<AdminEnquiryItem[]>({
     queryKey: ["admin-enquiries"],
     queryFn: async () => {
-      const { data } = await apiClient.get("/admin/enquiries");
-      return data;
+      const { data } = await apiClient.get<AdminEnquiryItem[]>("/admin/enquiries");
+      return Array.isArray(data) ? data : [];
     },
   });
 
@@ -23,21 +36,51 @@ export default function AdminEnquiriesPage() {
       </div>
       {isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin" /></div>
-      ) : data?.length === 0 ? (
+      ) : isError ? (
+        <div className="rounded-2xl border border-destructive/30 bg-destructive/10 p-8 text-center space-y-3">
+          <AlertTriangle className="mx-auto h-7 w-7 text-destructive" />
+          <p className="font-medium text-destructive">Failed to load enquiries</p>
+          <Button variant="outline" size="sm" onClick={() => refetch()}>
+            <RefreshCw className="mr-2 h-3.5 w-3.5" />
+            Retry
+          </Button>
+        </div>
+      ) : !data || data.length === 0 ? (
         <div className="rounded-2xl border border-dashed p-12 text-center">
           <MessageSquare className="mx-auto h-8 w-8 text-muted-foreground" />
           <p className="mt-4 font-medium">No enquiries yet</p>
         </div>
       ) : (
         <div className="space-y-2">
-          {(data ?? []).map((e: any) => (
-            <Link key={e.id} href={`/dashboard/admin/enquiries/${e.id}`} className="flex items-center justify-between rounded-2xl border border-border bg-card p-4 transition hover:border-primary/30">
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-medium">{e.machine_title}</p>
-                <p className="text-xs text-muted-foreground">{e.customer_name} &middot; {e.vendor_name}</p>
+          {data.map((e) => (
+            <Link
+              key={e.id}
+              href={`/admin/enquiries/${e.id}`}
+              className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card p-4 transition hover:border-primary/30"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <p className="truncate font-medium">
+                    {e.machine_title || "General Equipment Procurement"}
+                  </p>
+                  {e.enquiry_number && (
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      {e.enquiry_number}
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-xs text-muted-foreground">
+                  {e.customer_name || "Customer"} &rarr; {e.vendor_name || "Vendor"}
+                  {e.location_of_use ? ` · ${e.location_of_use}` : ""}
+                </p>
+                {e.created_at && (
+                  <p className="text-[11px] text-muted-foreground/80">
+                    {formatRelativeTime(e.created_at)}
+                  </p>
+                )}
               </div>
               <span className={cn(
-                "rounded-full px-2.5 py-0.5 text-[10px] font-medium shrink-0 ml-3",
+                "rounded-full px-2.5 py-0.5 text-[10px] font-medium capitalize shrink-0",
                 e.status === "pending" && "bg-amber-500/10 text-amber-500",
                 e.status === "replied" && "bg-blue-500/10 text-blue-500",
                 e.status === "closed" && "bg-muted text-muted-foreground",
