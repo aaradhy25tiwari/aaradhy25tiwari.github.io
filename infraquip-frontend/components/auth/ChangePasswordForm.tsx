@@ -9,7 +9,7 @@ import { z } from "zod";
 import { Eye, EyeOff, Loader2, CheckCircle, ShieldAlert, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import apiClient from "@/lib/api/client";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 import { getSupabaseClient } from "@/lib/supabase/client";
 
 // ── Schema ─────────────────────────────────────────────────────
@@ -152,7 +152,7 @@ export function ChangePasswordForm() {
         );
       }, 2000);
     } catch (err: unknown) {
-      setServerError(err instanceof Error ? err.message : "Failed to update password.");
+      setServerError(extractApiErrorMessage(err, "Failed to update password."));
     }
   };
 

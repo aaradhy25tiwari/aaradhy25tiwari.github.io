@@ -7,7 +7,7 @@ import { z } from "zod";
 import { useRouter } from "next/navigation";
 import { Loader2, CheckCircle, Mail, KeyRound, Eye, EyeOff, ShieldCheck, ArrowLeft, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import apiClient from "@/lib/api/client";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 import { cn, scrollToTop } from "@/lib/utils";
 
 const emailSchema = z.object({
@@ -109,7 +109,7 @@ export function ForgotPasswordForm() {
         router.push("/login");
       }, 3000);
     } catch (err: any) {
-      setServerError(err.message || "Failed to reset password. Please check your OTP and try again.");
+      setServerError(extractApiErrorMessage(err, "Failed to reset password. Please check your OTP and try again."));
     }
   };
 

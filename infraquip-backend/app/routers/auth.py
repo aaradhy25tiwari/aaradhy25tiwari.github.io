@@ -36,6 +36,26 @@ def get_supabase() -> Client:
     return create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
 
 
+def _raise_if_rejected_password(err: Exception) -> None:
+    """Translate Supabase Auth weak/leaked password rejections into clear 400 errors."""
+    msg = str(err or "").lower()
+    code = str(getattr(err, "code", "") or "").lower()
+    status_code = getattr(err, "status", None)
+    if (
+        "weak" in code
+        or "pwned" in msg
+        or "leaked" in msg
+        or "compromised" in msg
+        or "weak_password" in msg
+        or "easy to guess" in msg
+        or status_code == 422
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This password has appeared in a known data breach or is too weak. Please choose a stronger, unique password.",
+        )
+
+
 # ── POST /auth/request-account ───────────────────────────────
 # Registration is now gated — users submit a request via /account-requests
 # This route is kept for backwards compatibility but returns a helpful error
@@ -98,6 +118,7 @@ async def change_password(
             },
         )
     except Exception as e:
+        _raise_if_rejected_password(e)
         logger.error(f"Supabase password update failed for user {current_user.id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -831,6 +852,7 @@ async def reset_password(
         )
         user.auth_uid = auth_uid
     except Exception as e:
+        _raise_if_rejected_password(e)
         logger.error(f"Supabase password reset failed for {user.email}: {e}")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
