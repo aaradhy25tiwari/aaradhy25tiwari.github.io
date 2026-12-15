@@ -70,6 +70,7 @@ ALTER FUNCTION public.update_updated_at_column() SET search_path = public, pg_ca
 DO $$
 DECLARE
   tbl text;
+  pol record;
   app_tables text[] := ARRAY[
     'account_reactivation_otps',
     'account_requests',
@@ -102,8 +103,19 @@ BEGIN
   FOREACH tbl IN ARRAY app_tables LOOP
     IF to_regclass(format('public.%I', tbl)) IS NOT NULL THEN
       EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
+
+      -- Remove all existing policies (including any obsolete permissive policies)
+      FOR pol IN
+        SELECT policyname
+        FROM pg_policies
+        WHERE schemaname = 'public' AND tablename = tbl
+      LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I;', pol.policyname, tbl);
+      END LOOP;
+
       IF tbl <> 'users' THEN
-        EXECUTE format('DROP POLICY IF EXISTS "Service role access" ON public.%I;', tbl);
+        -- Defense in depth: revoke direct PostgREST grants from anon/authenticated on backend-only tables
+        EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated;', tbl);
         EXECUTE format(
           'CREATE POLICY "Service role access" ON public.%I FOR ALL TO service_role USING (true) WITH CHECK (true);',
           tbl
@@ -113,23 +125,11 @@ BEGIN
   END LOOP;
 END $$;
 
--- Defense in depth: revoke direct PostgREST table grants on OTP and internal tables
-REVOKE ALL ON TABLE
-  public.account_reactivation_otps,
-  public.password_reset_otps,
-  public.audit_logs,
-  public.account_requests,
-  public.companies,
-  public.machine_documents,
-  public.alembic_version
-FROM anon, authenticated;
-
--- 4. Minimal RLS policy required by frontend SSR (`lib/auth/roles.ts`)
+-- 4. Minimal RLS policy & grants required by frontend SSR (`lib/auth/roles.ts`)
 --    Authenticated users may read only their own user row; no anon access or direct writes.
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.users FROM anon, authenticated;
-REVOKE SELECT ON TABLE public.users FROM anon;
+REVOKE ALL ON TABLE public.users FROM anon, authenticated;
+GRANT SELECT ON TABLE public.users TO authenticated;
 
-DROP POLICY IF EXISTS "Users can view their own row" ON public.users;
 CREATE POLICY "Users can view their own row"
   ON public.users
   FOR SELECT
