@@ -78,12 +78,16 @@ class ChangePasswordRequest(BaseModel):
 async def change_password(
     request: Request,
     payload: ChangePasswordRequest,
+    background_tasks: BackgroundTasks,
     current_user: CurrentUser,
     db: DBSession,
 ):
     """Force-change password. Clears must_change_password flag on success."""
     await check_auth_rate_limit(request, current_user.email)
     import re
+    from app.services.email_service import send_welcome_email
+
+    was_unverified = not bool(current_user.is_verified)
 
     if payload.new_password != payload.confirm_password:
         raise HTTPException(status_code=400, detail="Passwords do not match.")
@@ -131,6 +135,15 @@ async def change_password(
     current_user.is_verified = True
     current_user.failed_login_attempts = 0
     await db.commit()
+
+    if was_unverified and current_user.email:
+        role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+        background_tasks.add_task(
+            send_welcome_email,
+            current_user.email,
+            current_user.full_name or "Partner",
+            role_val,
+        )
 
     return {"message": "Password updated successfully."}
 

@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { Trash2, ShieldAlert, CheckCircle2, Loader2, ArrowRight, Home, Building2, HelpCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 
 export default function DataDeletionPage() {
   const [email, setEmail] = useState("");
@@ -11,16 +12,31 @@ export default function DataDeletionPage() {
   const [accountType, setAccountType] = useState<"vendor" | "customer" | "broker">("vendor");
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email) return;
+    setErrorMsg(null);
     setLoading(true);
-    // Simulate immediate confirmation and backend audit log
-    setTimeout(() => {
-      setLoading(false);
+    try {
+      await apiClient.post("/contact", {
+        full_name: `DPDP Erasure (${accountType})`,
+        email: email.trim(),
+        topic: "support",
+        subject: `DPDP Data Deletion Request (${accountType})`,
+        message: reason.trim()
+          ? `Account Role: ${accountType}\nRegistered Email: ${email.trim()}\nReason: ${reason.trim()}`
+          : `Account Role: ${accountType}\nRegistered Email: ${email.trim()}\nRequested full data deletion under DPDP Act 2023.`,
+      });
       setSubmitted(true);
-    }, 800);
+    } catch (err) {
+      setErrorMsg(
+        extractApiErrorMessage(err, "Unable to submit erasure request. Please email info@infraquip.in directly.")
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -78,6 +94,12 @@ export default function DataDeletionPage() {
                 Deleting your data will permanently remove your active machinery listings, enquiry histories, and vendor verification badges. This action cannot be reversed once processed.
               </p>
             </div>
+
+            {errorMsg && (
+              <div role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                {errorMsg}
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-1.5">
@@ -146,7 +168,7 @@ export default function DataDeletionPage() {
             </form>
 
             <div className="pt-4 border-t border-border flex flex-col sm:flex-row items-center justify-between text-xs text-muted-foreground gap-2">
-              <span>Direct Support: <a href="mailto:privacy@infraquip.com" className="text-primary hover:underline">privacy@infraquip.com</a></span>
+              <span>Direct Support: <a href="mailto:info@infraquip.in" className="text-primary hover:underline">info@infraquip.in</a></span>
               <Link href="/privacy" className="hover:underline">
                 Read Privacy Policy
               </Link>

@@ -161,8 +161,8 @@ export function AccountRequestForm() {
         </div>
         <p className="text-xs text-muted-foreground">
           Questions? Contact us at{" "}
-          <a href="mailto:support@infraquip.in" className="text-primary hover:underline">
-            support@infraquip.in
+          <a href="mailto:info@infraquip.in" className="text-primary hover:underline">
+            info@infraquip.in
           </a>
         </p>
       </div>

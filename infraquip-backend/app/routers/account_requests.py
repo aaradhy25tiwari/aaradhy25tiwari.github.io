@@ -24,6 +24,7 @@ from app.services.email_service import (
     send_account_rejected_email,
     send_account_already_exists_email,
     send_account_request_pending_reminder_email,
+    send_admin_account_request_alert_email,
 )
 from app.core.rate_limiter import limiter, check_auth_rate_limit, get_authenticated_user_key
 from typing import Any, Literal, Optional
@@ -299,10 +300,23 @@ async def submit_account_request(
         )
         return {"message": "Your request has been received. If eligible, you will receive an email update shortly."}
     if req_row:
-        # Notify user that their previous request is pending review
-        background_tasks.add_task(
-            send_account_request_pending_reminder_email, payload.email, payload.full_name
-        )
+        if req_row.status == AccountRequestStatus.rejected:
+            background_tasks.add_task(
+                send_account_rejected_email,
+                req_row.email,
+                req_row.full_name,
+                req_row.rejection_reason
+                or f"Your prior application was not approved. Please contact {settings.INFO_EMAIL} for assistance.",
+            )
+        elif req_row.status == AccountRequestStatus.approved:
+            background_tasks.add_task(
+                send_account_already_exists_email, payload.email, payload.full_name
+            )
+        else:
+            # Notify user that their previous request is pending review
+            background_tasks.add_task(
+                send_account_request_pending_reminder_email, payload.email, payload.full_name
+            )
         return {"message": "Your request has been received. If eligible, you will receive an email update shortly."}
 
     req = AccountRequest(
@@ -320,9 +334,19 @@ async def submit_account_request(
     db.add(req)
     await db.commit()
 
-    # Send confirmation email
+    # Send applicant confirmation email + admin notification to info@infraquip.in
     background_tasks.add_task(
         send_account_request_received_email, payload.email, payload.full_name
+    )
+    background_tasks.add_task(
+        send_admin_account_request_alert_email,
+        payload.full_name,
+        payload.email,
+        payload.phone,
+        payload.role,
+        payload.company_name,
+        payload.city,
+        payload.gstin_pan,
     )
 
     return {"message": "Your request has been received. If eligible, you will receive an email update shortly."}

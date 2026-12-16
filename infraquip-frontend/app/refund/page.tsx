@@ -94,7 +94,7 @@ export default function RefundPolicyPage() {
                 To request a refund under the 7-day cooling-off window or report a billing dispute:
               </p>
               <ol className="list-decimal pl-5 space-y-2">
-                <li>Email our billing desk at <a href="mailto:billing@infraquip.com" className="text-primary hover:underline font-medium">billing@infraquip.com</a> with your registered email and Razorpay Payment ID.</li>
+                <li>Email our billing desk at <a href="mailto:info@infraquip.in" className="text-primary hover:underline font-medium">info@infraquip.in</a> with your registered email and Razorpay Payment ID.</li>
                 <li>State the reason for your refund request.</li>
                 <li>Our billing team will review and acknowledge your request within 24 hours. Approved refunds are credited within 5-7 working days.</li>
               </ol>
@@ -111,8 +111,8 @@ export default function RefundPolicyPage() {
               </div>
               <p>Unit 402, 4th Floor, Panchshil Business Park, Balewadi High Street, Pune, Maharashtra 411045, India</p>
               <div className="flex flex-wrap gap-4 pt-2 text-xs">
-                <a href="mailto:billing@infraquip.com" className="flex items-center gap-1.5 text-primary hover:underline">
-                  <Mail className="h-3.5 w-3.5" /> billing@infraquip.com
+                <a href="mailto:info@infraquip.in" className="flex items-center gap-1.5 text-primary hover:underline">
+                  <Mail className="h-3.5 w-3.5" /> info@infraquip.in
                 </a>
                 <a href="tel:+919876543210" className="flex items-center gap-1.5 text-primary hover:underline">
                   <Phone className="h-3.5 w-3.5" /> +91-9876543210

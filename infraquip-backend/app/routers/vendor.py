@@ -19,7 +19,7 @@ from app.database import AsyncSessionLocal
 from app.deps import VendorUser, DBSession
 from app.models.machine import Machine, MachineStatus, MachineImage, MachineDocument, Category
 from app.models.user import User, Company
-from app.models.enquiry import Enquiry, EnquiryStatus
+from app.models.enquiry import Enquiry, EnquiryStatus, EnquiryMessage
 from app.models.subscription import Subscription
 from app.schemas.machine import (
     MachineCreateRequest, MachineUpdateRequest,
@@ -1229,7 +1229,7 @@ async def get_vendor_enquiry_thread(
         .options(
             joinedload(Enquiry.machine),
             joinedload(Enquiry.customer),
-            selectinload(Enquiry.messages).joinedload("sender")
+            selectinload(Enquiry.messages).joinedload(EnquiryMessage.sender)
         )
         .where(
             Enquiry.id == uuid.UUID(enquiry_id),
@@ -1239,8 +1239,6 @@ async def get_vendor_enquiry_thread(
     enquiry = result.scalar_one_or_none()
     if not enquiry:
         raise HTTPException(status_code=404, detail="Enquiry not found")
-    if enquiry.status == EnquiryStatus.closed:
-        raise HTTPException(status_code=400, detail="Cannot reply to a closed enquiry.")
 
     # Mark as read
     if not enquiry.is_read_by_vendor:
@@ -1283,7 +1281,6 @@ async def get_vendor_enquiry_thread(
 
 # ── POST /vendor/enquiries/{id}/reply ─────────────────────────
 from app.schemas.enquiry import MessageCreateRequest
-from app.models.enquiry import EnquiryMessage
 
 @router.post("/enquiries/{enquiry_id}/reply")
 @limiter.limit(settings.RATE_LIMIT_AUTHENTICATED, key_func=get_authenticated_user_key)

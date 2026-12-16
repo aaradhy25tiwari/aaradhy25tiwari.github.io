@@ -104,7 +104,7 @@ export default function PrivacyPage() {
             <div className="rounded-2xl border border-border bg-card p-5 text-sm text-muted-foreground space-y-2">
               <p className="font-semibold text-foreground">InfraQuip Technologies India Private Limited</p>
               <p>Unit 402, 4th Floor, Panchshil Business Park, Balewadi High Street, Pune, Maharashtra 411045, India</p>
-              <p>Email: <a href="mailto:privacy@infraquip.com" className="text-primary hover:underline font-medium">privacy@infraquip.com</a> / <a href="mailto:support@infraquip.com" className="text-primary hover:underline font-medium">support@infraquip.com</a></p>
+              <p>Email: <a href="mailto:info@infraquip.in" className="text-primary hover:underline font-medium">info@infraquip.in</a></p>
               <p>CIN: U74999PN2024PTC198765</p>
             </div>
           </section>

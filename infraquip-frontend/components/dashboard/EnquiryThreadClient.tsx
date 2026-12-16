@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { Loader2, ArrowLeft, Send, CheckCircle2, User, Building, MapPin, Calendar, Clock } from "lucide-react";
-import apiClient from "@/lib/api/client";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 import { formatDate, cn } from "@/lib/utils";
 import type { Enquiry } from "@/types/enquiry";
 import { useAuth } from "@/hooks/useAuth";
@@ -142,29 +142,40 @@ export function EnquiryThreadClient({ enquiryId }: { enquiryId: string }) {
             </div>
 
             {/* Reply Box */}
-            <div className="p-4 border-t border-border bg-card/50">
-              <form 
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (replyText.trim()) mutation.mutate();
-                }} 
-                className="flex gap-3"
-              >
-                <textarea
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  placeholder="Type your reply here..."
-                  className="flex-1 min-h-[60px] resize-none rounded-xl border border-border bg-background p-3 text-sm focus:border-primary focus:ring-1 focus:ring-primary outline-none transition"
-                />
-                <Button 
-                  type="submit" 
-                  disabled={!replyText.trim() || mutation.isPending} 
-                  className="h-auto w-14 shrink-0 btn-amber-glow p-0 rounded-xl"
+            {enquiry.status === "closed" ? (
+              <div className="p-4 border-t border-border bg-muted/30 text-center text-xs text-muted-foreground">
+                This enquiry has been closed.
+              </div>
+            ) : (
+              <div className="p-4 border-t border-border bg-card/50 space-y-2">
+                {mutation.isError && (
+                  <p className="text-xs text-destructive">
+                    {extractApiErrorMessage(mutation.error, "Failed to send reply. Please try again.")}
+                  </p>
+                )}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (replyText.trim()) mutation.mutate();
+                  }}
+                  className="flex gap-3"
                 >
-                  {mutation.isPending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
-                </Button>
-              </form>
-            </div>
+                  <textarea
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    placeholder="Type your reply here..."
+                    className="flex-1 min-h-[60px] resize-none rounded-xl border border-border bg-background p-3 text-sm focus:border-primary focus:ring-1 focus:ring-primary outline-none transition"
+                  />
+                  <Button
+                    type="submit"
+                    disabled={!replyText.trim() || mutation.isPending}
+                    className="h-auto w-14 shrink-0 btn-amber-glow p-0 rounded-xl"
+                  >
+                    {mutation.isPending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
+                  </Button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
 

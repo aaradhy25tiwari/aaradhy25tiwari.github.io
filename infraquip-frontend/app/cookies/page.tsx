@@ -128,7 +128,7 @@ export default function CookiePolicyPage() {
                 <span>InfraQuip Technologies India Private Limited</span>
               </div>
               <p>Unit 402, 4th Floor, Panchshil Business Park, Balewadi High Street, Pune, Maharashtra 411045, India</p>
-              <p>For cookie queries, email: <a href="mailto:privacy@infraquip.com" className="text-primary hover:underline font-medium">privacy@infraquip.com</a></p>
+              <p>For cookie queries, email: <a href="mailto:info@infraquip.in" className="text-primary hover:underline font-medium">info@infraquip.in</a></p>
             </div>
           </section>
         </div>

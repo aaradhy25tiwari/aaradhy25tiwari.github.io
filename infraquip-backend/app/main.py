@@ -19,7 +19,7 @@ from app.core.rate_limiter import limiter, custom_rate_limit_exceeded_handler
 from app.routers import (
     auth, machines, search, vendor, customer,
     enquiries, subscriptions, admin, notifications, categories,
-    chat, chatbot, account_requests, public_leads
+    chat, chatbot, account_requests, public_leads, contact
 )
 
 logging.basicConfig(level=logging.INFO if not settings.DEBUG else logging.DEBUG)
@@ -261,6 +261,7 @@ def create_app() -> FastAPI:
     app.include_router(chat.router,               prefix=f"{prefix}/chat",             tags=["Chat"])
     app.include_router(chatbot.router,            prefix=f"{prefix}/chatbot",          tags=["Chatbot"])
     app.include_router(public_leads.router,       prefix=f"{prefix}/live-leads",       tags=["Public Leads"])
+    app.include_router(contact.router,            prefix=f"{prefix}/contact",          tags=["Contact"])
 
     return app
 

@@ -19,7 +19,11 @@ from app.deps import CurrentUser, OptionalUser, DBSession
 from app.models.user import UserRole
 from app.models.machine import Machine, MachineStatus
 from app.models.enquiry import Enquiry, EnquiryMessage, EnquiryStatus, RequirementType
-from app.services.email_service import send_enquiry_received_email, send_enquiry_reply_email
+from app.services.email_service import (
+    send_enquiry_received_email,
+    send_enquiry_customer_confirmation_email,
+    send_enquiry_reply_email,
+)
 from app.core.rate_limiter import limiter, get_authenticated_user_key
 from app.config import settings
 
@@ -355,19 +359,51 @@ async def create_enquiry(
             detail=f"Database error while saving enquiry: {err_msg[:120]}",
         )
 
-    # Send email notification to vendor in background
+    # Send email notifications to vendor and customer in background
     from app.models.user import User
+    from app.services.notification_service import create_notification, NotificationType
+    base_origin = settings.effective_frontend_url or (
+        settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000"
+    )
+    machine_title = machine.title if machine else "General Enquiry"
+
     vendor_result = await db.execute(select(User).where(User.id == vendor_uuid))
     vendor = vendor_result.scalar_one_or_none()
     if vendor:
-        machine_title = machine.title if machine else "General Enquiry"
+        try:
+            async with db.begin_nested():
+                await create_notification(
+                    db,
+                    user_id=vendor.id,
+                    type=NotificationType.enquiry,
+                    title=f"New Enquiry [{enquiry.enquiry_number}]",
+                    body=f"{current_user.full_name} enquired about {machine_title}",
+                    link=f"/dashboard/vendor/enquiries/{str(enquiry.id)}",
+                )
+            await db.commit()
+        except Exception as notify_err:
+            logger.warning(f"Failed to create vendor enquiry notification: {notify_err}")
+
+        if vendor.email:
+            background_tasks.add_task(
+                send_enquiry_received_email,
+                vendor.email,
+                vendor.full_name,
+                current_user.full_name,
+                machine_title,
+                f"{base_origin}/dashboard/vendor/enquiries/{str(enquiry.id)}",
+                enquiry_number=enquiry.enquiry_number,
+            )
+
+    if current_user.email:
+        role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+        dash_role = "broker" if role_val == "broker" else "customer"
         background_tasks.add_task(
-            send_enquiry_received_email,
-            vendor.email,
-            vendor.full_name,
+            send_enquiry_customer_confirmation_email,
+            current_user.email,
             current_user.full_name,
             machine_title,
-            f"{settings.ALLOWED_ORIGINS.split(',')[0]}/dashboard/vendor/enquiries/{str(enquiry.id)}",
+            f"{base_origin}/dashboard/{dash_role}/enquiries/{str(enquiry.id)}",
             enquiry_number=enquiry.enquiry_number,
         )
 
@@ -482,15 +518,28 @@ async def submit_buy_request(
 
     reference_id = f"IQ-BUY-{str(enquiry_id).replace('-', '')[:6].upper()}"
 
-    # 5. Background email notification to admin
-    if admin_user:
+    # 5. Background email notifications to admin and buyer
+    base_origin = settings.effective_frontend_url or (
+        settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000"
+    )
+    if admin_user and admin_user.email:
         background_tasks.add_task(
             send_enquiry_received_email,
             admin_user.email,
             admin_user.full_name,
             payload.full_name,
             f"Buying Request: {payload.category} ({payload.delivery_city})",
-            f"{settings.ALLOWED_ORIGINS.split(',')[0]}/admin",
+            f"{base_origin}/admin/enquiries/{str(enquiry_id)}",
+            enquiry_number=reference_id,
+        )
+    if payload.email:
+        background_tasks.add_task(
+            send_enquiry_customer_confirmation_email,
+            payload.email,
+            payload.full_name,
+            f"Buying Request: {payload.category} ({payload.delivery_city})",
+            f"{base_origin}/dashboard/customer/enquiries/{str(enquiry_id)}",
+            enquiry_number=reference_id,
         )
 
     return {

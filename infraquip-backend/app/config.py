@@ -50,11 +50,14 @@ class Settings(BaseSettings):
 
     # ── Email Settings (Resend, Brevo & SMTP support) ─────────────
     EMAIL_PROVIDER: str = "auto"  # "auto", "resend", "brevo", "smtp", "console"
+    INFO_EMAIL: str = "info@infraquip.in"
+    MARKETING_EMAIL: str = "marketing@infraquip.in"
+    EMAIL_REPLY_TO: str = "info@infraquip.in"
     RESEND_API_KEY: str = ""
     RESEND_FROM_EMAIL: str = "noreply@mail.infraquip.in"
     RESEND_FROM_NAME: str = "InfraQuip"
     BREVO_API_KEY: str = ""
-    BREVO_FROM_EMAIL: str = "noreply@infraquip.in"
+    BREVO_FROM_EMAIL: str = "noreply@mail.infraquip.in"
     BREVO_FROM_NAME: str = "InfraQuip"
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587

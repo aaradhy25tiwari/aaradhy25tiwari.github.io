@@ -87,8 +87,8 @@ export function Footer() {
               </div>
               <div className="flex items-center gap-2.5">
                 <Mail className="h-4 w-4 text-primary shrink-0" />
-                <a href="mailto:support@infraquip.com" className="text-xs hover:text-foreground transition-colors">
-                  support@infraquip.com
+                <a href="mailto:info@infraquip.in" className="text-xs hover:text-foreground transition-colors">
+                  info@infraquip.in
                 </a>
               </div>
             </div>

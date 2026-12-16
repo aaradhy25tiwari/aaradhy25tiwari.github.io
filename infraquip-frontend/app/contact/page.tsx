@@ -2,11 +2,12 @@ import type { Metadata } from "next";
 import { Mail, MessageSquare, Clock, MapPin, Phone, Building2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { ContactForm } from "@/components/contact/ContactForm";
 
 export const metadata: Metadata = {
   title: "Contact Us — Customer Support & Corporate Office | InfraQuip",
   description:
-    "Get in touch with InfraQuip's heavy equipment specialists. Call +91-9876543210, email support@infraquip.com, or visit our headquarters in Pune, Maharashtra.",
+    "Get in touch with InfraQuip's heavy equipment specialists. Call +91-9876543210, email info@infraquip.in or marketing@infraquip.in, or visit our headquarters in Pune, Maharashtra.",
   openGraph: {
     title: "Contact InfraQuip — We're Here to Help You Build",
     description:
@@ -26,10 +27,10 @@ const CONTACT_METHODS = [
   {
     icon: Mail,
     title: "Email Inquiries",
-    details: "support@infraquip.com",
-    subDetails: "sales@infraquip.com",
+    details: "info@infraquip.in",
+    subDetails: "marketing@infraquip.in",
     description: "We respond to all inquiries within 2 to 4 business hours.",
-    href: "mailto:support@infraquip.com",
+    href: "mailto:info@infraquip.in",
   },
   {
     icon: Building2,
@@ -102,6 +103,9 @@ export default function ContactPage() {
             </div>
           ))}
         </div>
+
+        {/* Interactive Information Inquiry Form */}
+        <ContactForm />
 
         {/* Quick Action Banner */}
         <div className="rounded-3xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-card to-background p-8 sm:p-10 flex flex-col sm:flex-row items-center justify-between gap-6">

@@ -5,7 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, Send, ArrowLeft, Calendar, MapPin, Building2, Clock, CheckCircle2 } from "lucide-react";
-import apiClient from "@/lib/api/client";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 import { formatDate, formatRelativeTime, cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
 import type { CounterOfferItem, ListedRatesSummary } from "@/types/enquiry";
@@ -192,28 +192,35 @@ export function EnquiryDetailPage({ enquiryId }: { enquiryId: string }) {
         </div>
 
         {enquiry.status !== "closed" && (
-          <form onSubmit={handleSend} className="mt-6 flex items-end gap-3">
-            <div className="flex-1">
-              <label htmlFor="message" className="sr-only">Type a message</label>
-              <textarea
-                id="message"
-                rows={2}
-                value={newMessage}
-                onChange={(e) => setNewMessage(e.target.value)}
-                placeholder="Type your reply..."
-                className="w-full rounded-xl border border-border bg-background p-3 text-sm focus:border-primary focus:ring-2 focus:ring-primary/20"
-                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(e); } }}
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={!newMessage.trim() || sendMutation.isPending}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition hover:bg-primary/90 disabled:opacity-50"
-              aria-label="Send message"
-            >
-              {sendMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            </button>
-          </form>
+          <div className="mt-6 space-y-2">
+            {sendMutation.isError && (
+              <p className="text-xs text-destructive">
+                {extractApiErrorMessage(sendMutation.error, "Failed to send message. Please try again.")}
+              </p>
+            )}
+            <form onSubmit={handleSend} className="flex items-end gap-3">
+              <div className="flex-1">
+                <label htmlFor="message" className="sr-only">Type a message</label>
+                <textarea
+                  id="message"
+                  rows={2}
+                  value={newMessage}
+                  onChange={(e) => setNewMessage(e.target.value)}
+                  placeholder="Type your reply..."
+                  className="w-full rounded-xl border border-border bg-background p-3 text-sm focus:border-primary focus:ring-2 focus:ring-primary/20"
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(e); } }}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={!newMessage.trim() || sendMutation.isPending}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground transition hover:bg-primary/90 disabled:opacity-50"
+                aria-label="Send message"
+              >
+                {sendMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              </button>
+            </form>
+          </div>
         )}
       </div>
     </div>

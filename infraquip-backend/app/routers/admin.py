@@ -6,7 +6,7 @@ import io
 import csv
 import asyncio
 from typing import Optional, List, Dict, Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, Request, status, UploadFile, File
 from sqlalchemy import select, func, case
 from sqlalchemy.orm import selectinload, joinedload
@@ -2032,6 +2032,9 @@ async def admin_test_email(
         "has_brevo_key": bool(getattr(settings, "BREVO_API_KEY", "")),
         "has_smtp_user": bool(settings.SMTP_USER),
         "from_email": from_email,
+        "reply_to": settings.EMAIL_REPLY_TO,
+        "info_email": settings.INFO_EMAIL,
+        "marketing_email": settings.MARKETING_EMAIL,
     }
 
 
@@ -2146,3 +2149,152 @@ async def admin_get_enquiry(
         for m in sorted(enquiry.messages, key=lambda x: x.created_at)
     ]
     return base
+
+
+class AdminEnquiryEmailRequest(BaseModel):
+    recipient: Literal["customer", "vendor", "both", "custom"] = "customer"
+    custom_email: Optional[EmailStr] = None
+    subject: str = Field(..., min_length=3, max_length=200)
+    message: str = Field(..., min_length=5, max_length=5000)
+    update_status: Optional[Literal["pending", "replied", "closed"]] = None
+
+
+class AdminEnquiryStatusRequest(BaseModel):
+    status: Literal["pending", "replied", "closed"]
+
+
+@router.post("/enquiries/{enquiry_id}/send-email")
+@limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
+async def admin_send_enquiry_email(
+    enquiry_id: str,
+    request: Request,
+    payload: AdminEnquiryEmailRequest,
+    admin: AdminUser,
+    db: DBSession,
+):
+    """Send an immediate follow-up / notification email for an enquiry and report real delivery status."""
+    from app.services.email_service import send_admin_enquiry_followup_email, is_deliverable_email
+
+    try:
+        enquiry_uuid = uuid.UUID(enquiry_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid enquiry ID format.")
+
+    result = await db.execute(
+        select(Enquiry)
+        .options(
+            joinedload(Enquiry.machine),
+            joinedload(Enquiry.customer),
+            joinedload(Enquiry.vendor),
+        )
+        .where(Enquiry.id == enquiry_uuid)
+    )
+    enquiry = result.unique().scalar_one_or_none()
+    if not enquiry:
+        raise HTTPException(status_code=404, detail="Enquiry not found.")
+
+    base_origin = settings.effective_frontend_url or (
+        settings.ALLOWED_ORIGINS.split(",")[0].strip() if settings.ALLOWED_ORIGINS else "http://localhost:3000"
+    )
+    machine_title = enquiry.machine.title if enquiry.machine else "General Equipment Procurement"
+
+    targets: List[tuple[str, str, str]] = []
+    if payload.recipient in ("customer", "both"):
+        if enquiry.customer and enquiry.customer.email:
+            role_val = enquiry.customer.role.value if hasattr(enquiry.customer.role, "value") else str(enquiry.customer.role)
+            dash_role = "broker" if role_val == "broker" else "customer"
+            targets.append((
+                enquiry.customer.email,
+                enquiry.customer.full_name or "Customer",
+                f"{base_origin}/dashboard/{dash_role}/enquiries/{enquiry.id}",
+            ))
+    if payload.recipient in ("vendor", "both"):
+        if enquiry.vendor and enquiry.vendor.email:
+            targets.append((
+                enquiry.vendor.email,
+                enquiry.vendor.full_name or "Vendor Partner",
+                f"{base_origin}/dashboard/vendor/enquiries/{enquiry.id}",
+            ))
+    if payload.recipient == "custom":
+        if not payload.custom_email:
+            raise HTTPException(status_code=400, detail="Please enter a custom email address.")
+        targets.append((
+            str(payload.custom_email).strip(),
+            "Partner",
+            f"{base_origin}/admin/enquiries/{enquiry.id}",
+        ))
+
+    if not targets:
+        raise HTTPException(status_code=400, detail="No recipient email address found for the selected target.")
+
+    sent_to: List[str] = []
+    failed: List[Dict[str, str]] = []
+    providers: List[str] = []
+
+    for rec_email, rec_name, thread_url in targets:
+        if not is_deliverable_email(rec_email):
+            failed.append({
+                "email": rec_email,
+                "reason": "Test/reserved domain (.test/.invalid) cannot receive real emails.",
+            })
+            continue
+        ok, prov = await asyncio.to_thread(
+            send_admin_enquiry_followup_email,
+            rec_email,
+            rec_name,
+            payload.subject.strip(),
+            payload.message.strip(),
+            machine_title,
+            thread_url,
+            enquiry_number=enquiry.enquiry_number,
+        )
+        if ok:
+            sent_to.append(rec_email)
+            if prov:
+                providers.append(prov)
+        else:
+            failed.append({
+                "email": rec_email,
+                "reason": "Email provider dispatch failed. Verify Resend/SMTP settings in Admin or Render logs.",
+            })
+
+    if sent_to and payload.update_status:
+        enquiry.status = EnquiryStatus(payload.update_status)
+        await db.commit()
+
+    if not sent_to:
+        reason_text = "; ".join(f"{f['email']}: {f['reason']}" for f in failed)
+        raise HTTPException(status_code=400, detail=f"Email not sent — {reason_text}")
+
+    return {
+        "success": True,
+        "sent_to": sent_to,
+        "failed": failed,
+        "provider": providers[0] if providers else None,
+        "status": enquiry.status.value if hasattr(enquiry.status, "value") else str(enquiry.status),
+    }
+
+
+@router.patch("/enquiries/{enquiry_id}/status")
+@limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
+async def admin_update_enquiry_status(
+    enquiry_id: str,
+    request: Request,
+    payload: AdminEnquiryStatusRequest,
+    admin: AdminUser,
+    db: DBSession,
+):
+    """Allow admins to update an enquiry's status."""
+    try:
+        enquiry_uuid = uuid.UUID(enquiry_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid enquiry ID format.")
+
+    result = await db.execute(select(Enquiry).where(Enquiry.id == enquiry_uuid))
+    enquiry = result.scalar_one_or_none()
+    if not enquiry:
+        raise HTTPException(status_code=404, detail="Enquiry not found.")
+
+    enquiry.status = EnquiryStatus(payload.status)
+    await db.commit()
+    return {"id": str(enquiry.id), "status": payload.status}

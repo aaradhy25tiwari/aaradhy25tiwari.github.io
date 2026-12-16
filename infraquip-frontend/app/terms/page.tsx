@@ -158,10 +158,10 @@ export default function TermsPage() {
             <p className="text-sm text-muted-foreground leading-relaxed">
               For questions about these terms, please contact us at{" "}
               <a
-                href="mailto:support@infraquip.com"
+                href="mailto:info@infraquip.in"
                 className="text-primary hover:underline"
               >
-                support@infraquip.com
+                info@infraquip.in
               </a>
               .
             </p>

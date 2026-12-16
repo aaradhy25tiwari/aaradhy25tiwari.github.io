@@ -84,8 +84,8 @@ export default function ThankYouPage() {
               <a href="tel:+919876543210" className="flex items-center gap-1 hover:text-foreground">
                 <Phone className="h-3.5 w-3.5 text-primary" /> +91-9876543210
               </a>
-              <a href="mailto:support@infraquip.com" className="flex items-center gap-1 hover:text-foreground">
-                <Mail className="h-3.5 w-3.5 text-primary" /> support@infraquip.com
+              <a href="mailto:info@infraquip.in" className="flex items-center gap-1 hover:text-foreground">
+                <Mail className="h-3.5 w-3.5 text-primary" /> info@infraquip.in
               </a>
             </div>
           </div>
