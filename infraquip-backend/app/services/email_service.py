@@ -357,6 +357,43 @@ def send_password_reset_email(email: str, reset_url: str) -> bool:
     return _send(email, "Reset your InfraQuip password", html)
 
 
+def send_password_changed_email(email: str, full_name: str | None = None) -> bool:
+    """Sent whenever a user changes or resets their InfraQuip account password."""
+    base_url = _get_base_url()
+    forgot_url = f"{base_url}/forgot-password"
+    login_url = f"{base_url}/login"
+    greeting = f"Hi {html_lib.escape(full_name)}," if full_name else "Hello,"
+    info_email = html_lib.escape(getattr(settings, "INFO_EMAIL", "") or "info@infraquip.in")
+    html = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 40px 20px; color: #1f2937;">
+      <div style="text-align: center; margin-bottom: 32px;">
+        <h1 style="color: #f59e0b; font-size: 28px; margin: 0; font-weight: 800;">InfraQuip</h1>
+        <p style="color: #6b7280; margin: 4px 0 0; font-size: 14px;">Construction Equipment Marketplace</p>
+      </div>
+      <h2 style="color: #111827; font-size: 20px; font-weight: 700;">🔒 Your Password Was Changed</h2>
+      <p style="color: #4b5563; line-height: 1.6; font-size: 15px;">
+        {greeting} this is a confirmation that the password for your InfraQuip account (<strong>{html_lib.escape(email)}</strong>) was recently updated.
+      </p>
+      <div style="margin: 24px 0; padding: 16px; background: #fef2f2; border-left: 4px solid #ef4444; border-radius: 6px;">
+        <p style="margin: 0 0 4px; color: #991b1b; font-size: 14px; font-weight: 700;">
+          Didn&apos;t make this change?
+        </p>
+        <p style="margin: 0; color: #7f1d1d; font-size: 13px; line-height: 1.5;">
+          If you did not change your password, please <a href="{html_lib.escape(forgot_url)}" style="color: #991b1b; font-weight: 600;">reset your password immediately</a> and contact our team at <a href="mailto:{info_email}" style="color: #991b1b; font-weight: 600;">{info_email}</a>.
+        </p>
+      </div>
+      <div style="text-align: center; margin: 28px 0;">
+        <a href="{html_lib.escape(login_url)}"
+           style="display: inline-block; background: #f59e0b; color: #111827; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: 700; font-size: 15px;">
+          Log In to InfraQuip →
+        </a>
+      </div>
+      {_get_email_footer()}
+    </div>
+    """
+    return _send(email, "Your InfraQuip password has been changed", html)
+
+
 def send_account_request_received_email(email: str, full_name: str) -> bool:
     """Confirmation email sent immediately after user submits access request."""
     safe_name = html_lib.escape(full_name or "Applicant")

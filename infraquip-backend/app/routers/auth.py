@@ -85,7 +85,7 @@ async def change_password(
     """Force-change password. Clears must_change_password flag on success."""
     await check_auth_rate_limit(request, current_user.email)
     import re
-    from app.services.email_service import send_welcome_email
+    from app.services.email_service import send_welcome_email, send_password_changed_email
 
     was_unverified = not bool(current_user.is_verified)
 
@@ -136,13 +136,19 @@ async def change_password(
     current_user.failed_login_attempts = 0
     await db.commit()
 
-    if was_unverified and current_user.email:
-        role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    if current_user.email:
+        if was_unverified:
+            role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+            background_tasks.add_task(
+                send_welcome_email,
+                current_user.email,
+                current_user.full_name or "Partner",
+                role_val,
+            )
         background_tasks.add_task(
-            send_welcome_email,
+            send_password_changed_email,
             current_user.email,
-            current_user.full_name or "Partner",
-            role_val,
+            current_user.full_name,
         )
 
     return {"message": "Password updated successfully."}
@@ -804,12 +810,14 @@ async def verify_reset_otp(
 async def reset_password(
     request: Request,
     payload: ResetPasswordRequest,
+    background_tasks: BackgroundTasks,
     db: DBSession,
 ):
     """Verify OTP and reset user's password in Supabase Auth & database."""
     await check_auth_rate_limit(request, payload.email)
     import re
     from app.models.password_reset_otp import PasswordResetOTP
+    from app.services.email_service import send_password_changed_email
     email_clean = str(payload.email).strip().lower()
 
     # 1. Validate password rules
@@ -891,6 +899,13 @@ async def reset_password(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update password. Please try again.",
+        )
+
+    if user.email:
+        background_tasks.add_task(
+            send_password_changed_email,
+            user.email,
+            user.full_name,
         )
 
     return {"message": "Password reset successfully. You can now log in with your new password."}
