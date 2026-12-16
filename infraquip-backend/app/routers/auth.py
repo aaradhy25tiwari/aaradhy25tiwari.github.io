@@ -885,6 +885,8 @@ async def reset_password(
     user.must_change_password = False
     user.temp_password_expires_at = None
     user.failed_login_attempts = 0
+    user_email = user.email
+    user_full_name = user.full_name
 
     try:
         await db.commit()
@@ -895,17 +897,17 @@ async def reset_password(
                 supabase.auth.admin.delete_user(str(auth_uid))
             except Exception as cleanup_err:
                 logger.warning("Failed to clean up orphan Supabase user %s: %s", auth_uid, cleanup_err)
-        logger.error("Commit failed during password reset for %s: %s", user.email, commit_err)
+        logger.error("Commit failed during password reset for %s: %s", user_email, commit_err)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update password. Please try again.",
         )
 
-    if user.email:
+    if user_email:
         background_tasks.add_task(
             send_password_changed_email,
-            user.email,
-            user.full_name,
+            user_email,
+            user_full_name,
         )
 
     return {"message": "Password reset successfully. You can now log in with your new password."}
