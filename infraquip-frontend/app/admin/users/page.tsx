@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Loader2, Search, CheckCircle2, Ban, UserCheck, Users, Clock,
@@ -167,7 +167,19 @@ export default function AdminUsersPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [actionMessage, setActionMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
+  const [actionMessage, setActionMessage] = useState<{
+    text: string;
+    type: "success" | "error";
+    durationMs?: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!actionMessage) return;
+    const timer = window.setTimeout(() => {
+      setActionMessage(null);
+    }, actionMessage.durationMs ?? 5000);
+    return () => window.clearTimeout(timer);
+  }, [actionMessage]);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [tempPasswordTarget, setTempPasswordTarget] = useState<{
     user: AdminUser;
@@ -199,15 +211,13 @@ export default function AdminUsersPage() {
       return data;
     },
     onSuccess: (res, userId) => {
-      setActionMessage({ text: res.message, type: "success" });
+      setActionMessage({ text: res.message, type: "success", durationMs: 5000 });
       queryClient.invalidateQueries({ queryKey: ["admin-users-list"] });
       queryClient.invalidateQueries({ queryKey: ["admin-vendors"] });
       queryClient.invalidateQueries({ queryKey: ["admin-vendor-detail", userId] });
-      setTimeout(() => setActionMessage(null), 5000);
     },
     onError: (err) => {
-      setActionMessage({ text: extractApiErrorMessage(err, "Failed to update ban status."), type: "error" });
-      setTimeout(() => setActionMessage(null), 5000);
+      setActionMessage({ text: extractApiErrorMessage(err, "Failed to update ban status."), type: "error", durationMs: 5000 });
     },
   });
 
@@ -220,15 +230,13 @@ export default function AdminUsersPage() {
       return data;
     },
     onSuccess: (res, vars) => {
-      setActionMessage({ text: res.message, type: "success" });
+      setActionMessage({ text: res.message, type: "success", durationMs: 5000 });
       queryClient.invalidateQueries({ queryKey: ["admin-users-list"] });
       queryClient.invalidateQueries({ queryKey: ["admin-vendors"] });
       queryClient.invalidateQueries({ queryKey: ["admin-vendor-detail", vars.userId] });
-      setTimeout(() => setActionMessage(null), 5000);
     },
     onError: (err) => {
-      setActionMessage({ text: extractApiErrorMessage(err, "Failed to update verification status."), type: "error" });
-      setTimeout(() => setActionMessage(null), 5000);
+      setActionMessage({ text: extractApiErrorMessage(err, "Failed to update verification status."), type: "error", durationMs: 5000 });
     },
   });
 
@@ -242,10 +250,9 @@ export default function AdminUsersPage() {
     },
     onSuccess: (res) => {
       setDialogError(null);
-      setActionMessage({ text: res.message, type: "success" });
+      setActionMessage({ text: res.message, type: "success", durationMs: 6000 });
       queryClient.invalidateQueries({ queryKey: ["admin-users-list"] });
       setTempPasswordTarget(null);
-      setTimeout(() => setActionMessage(null), 6000);
     },
     onError: (err: any) => {
       setDialogError(err?.response?.data?.detail || err.message || "Failed to reactivate account.");
@@ -262,10 +269,9 @@ export default function AdminUsersPage() {
     },
     onSuccess: (res) => {
       setDialogError(null);
-      setActionMessage({ text: res.message, type: "success" });
+      setActionMessage({ text: res.message, type: "success", durationMs: 6000 });
       queryClient.invalidateQueries({ queryKey: ["admin-users-list"] });
       setTempPasswordTarget(null);
-      setTimeout(() => setActionMessage(null), 6000);
     },
     onError: (err: any) => {
       setDialogError(err?.response?.data?.detail || err.message || "Failed to reissue temporary password.");

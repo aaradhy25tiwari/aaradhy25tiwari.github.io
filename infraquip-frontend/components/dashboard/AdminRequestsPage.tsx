@@ -239,7 +239,7 @@ function ApproveModal({
           {request.company_name && (
             <p className="text-xs text-muted-foreground font-medium flex items-center gap-1 pt-0.5">
               <Building2 className="h-3 w-3" /> {request.company_name}
-              {request.company_exists && (
+              {request.status === "pending" && request.company_exists && (
                 <span className="ml-1.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
                   Existing Company (Additional User)
                 </span>
@@ -422,7 +422,7 @@ function RequestCard({
         )}
       </div>
 
-      {req.company_exists && (
+      {req.status === "pending" && req.company_exists && (
         <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] font-medium text-amber-700 dark:text-amber-300">
           Company GSTIN/PAN already exists — approving adds as additional company user.
         </div>

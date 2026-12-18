@@ -383,7 +383,7 @@ async def list_account_requests(
     out_items = []
     for r in items:
         company_exists = False
-        if r.gstin_pan:
+        if r.status == AccountRequestStatus.pending and r.gstin_pan:
             try:
                 g_val, p_val = extract_gstin_and_pan(r.gstin_pan)
                 company_exists = await _check_gstin_pan_exists_in_db(db, g_val, p_val, exclude_req_id=r.id)
