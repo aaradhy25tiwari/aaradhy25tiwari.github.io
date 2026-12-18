@@ -4,9 +4,10 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Loader2, Search, CheckCircle2, Ban, UserCheck, Users, Clock,
-  AlertTriangle, KeyRound, Key, Eye, EyeOff, Sparkles, Check, XCircle, AlertCircle
+  AlertTriangle, KeyRound, Key, Eye, EyeOff, Sparkles, Check, XCircle, AlertCircle,
+  ShieldCheck, ShieldAlert
 } from "lucide-react";
-import apiClient from "@/lib/api/client";
+import apiClient, { extractApiErrorMessage } from "@/lib/api/client";
 import { formatRelativeTime, cn, scrollToTop } from "@/lib/utils";
 import { EmptyState } from "@/components/shared/EmptyState";
 import {
@@ -194,10 +195,40 @@ export default function AdminUsersPage() {
 
   const toggleBanMutation = useMutation({
     mutationFn: async (userId: string) => {
-      await apiClient.patch(`/admin/users/${userId}/ban`);
+      const { data } = await apiClient.patch<{ message: string }>(`/admin/users/${userId}/ban`);
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (res, userId) => {
+      setActionMessage({ text: res.message, type: "success" });
       queryClient.invalidateQueries({ queryKey: ["admin-users-list"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-vendors"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-vendor-detail", userId] });
+      setTimeout(() => setActionMessage(null), 5000);
+    },
+    onError: (err) => {
+      setActionMessage({ text: extractApiErrorMessage(err, "Failed to update ban status."), type: "error" });
+      setTimeout(() => setActionMessage(null), 5000);
+    },
+  });
+
+  const verifyMutation = useMutation({
+    mutationFn: async ({ userId, isVerified }: { userId: string; isVerified: boolean }) => {
+      const { data } = await apiClient.patch<{ message: string; is_verified: boolean }>(
+        `/admin/users/${userId}/verify`,
+        { is_verified: isVerified }
+      );
+      return data;
+    },
+    onSuccess: (res, vars) => {
+      setActionMessage({ text: res.message, type: "success" });
+      queryClient.invalidateQueries({ queryKey: ["admin-users-list"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-vendors"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-vendor-detail", vars.userId] });
+      setTimeout(() => setActionMessage(null), 5000);
+    },
+    onError: (err) => {
+      setActionMessage({ text: extractApiErrorMessage(err, "Failed to update verification status."), type: "error" });
+      setTimeout(() => setActionMessage(null), 5000);
     },
   });
 
@@ -443,6 +474,37 @@ export default function AdminUsersPage() {
                         {u.is_temp_password_expired ? "Reissue Expired Pwd" : "Send Temp Pwd"}
                       </button>
 
+                      {u.role !== "admin" && (
+                        <button
+                          onClick={() => {
+                            const actionLabel = u.is_verified ? "revoke verification for" : "verify";
+                            if (confirm(`Are you sure you want to ${actionLabel} ${u.full_name || u.email}?`)) {
+                              verifyMutation.mutate({ userId: u.id, isVerified: !u.is_verified });
+                            }
+                          }}
+                          disabled={verifyMutation.isPending}
+                          className={cn(
+                            "flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer disabled:opacity-50",
+                            u.is_verified
+                              ? "border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+                              : "border-emerald-500/30 text-emerald-500 hover:bg-emerald-500/10"
+                          )}
+                          title={u.is_verified ? "Revoke verification" : "Verify user"}
+                        >
+                          {u.is_verified ? (
+                            <>
+                              <ShieldAlert className="h-3.5 w-3.5" />
+                              Revoke
+                            </>
+                          ) : (
+                            <>
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                              Verify
+                            </>
+                          )}
+                        </button>
+                      )}
+
                       <button
                         onClick={() => {
                           const action = u.is_banned ? "unban" : "ban";
@@ -450,8 +512,9 @@ export default function AdminUsersPage() {
                             toggleBanMutation.mutate(u.id);
                           }
                         }}
+                        disabled={toggleBanMutation.isPending}
                         className={cn(
-                          "flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer",
+                          "flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer disabled:opacity-50",
                           u.is_banned
                             ? "border-emerald-500/30 text-emerald-500 hover:bg-emerald-500/10"
                             : "border-destructive/30 text-destructive hover:bg-destructive/10"

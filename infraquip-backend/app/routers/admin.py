@@ -874,6 +874,32 @@ class VendorVerificationRequest(BaseModel):
     is_verified: bool
 
 
+async def _apply_user_verification(
+    user: User,
+    is_verified: bool,
+    current_user: User,
+    db: DBSession,
+) -> dict:
+    """Update verification status on a user (and vendor_profile if present)."""
+    if user.id == current_user.id and not is_verified:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot revoke verification on your own admin account.",
+        )
+
+    user.is_verified = is_verified
+    if user.vendor_profile:
+        user.vendor_profile.is_verified = is_verified
+    await db.commit()
+
+    role_val = user.role.value if hasattr(user.role, "value") else str(user.role)
+    role_label = role_val.capitalize()
+    return {
+        "message": f"{role_label} {'verified' if is_verified else 'verification revoked'} successfully.",
+        "is_verified": is_verified,
+    }
+
+
 # ── PATCH /admin/vendors/{vendor_id}/verify ────────────────────
 @router.patch("/vendors/{vendor_id}/verify")
 @limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
@@ -896,32 +922,58 @@ async def update_vendor_verification(
     if not user:
         raise HTTPException(status_code=404, detail="Vendor not found")
 
-    new_status = payload.is_verified
-    user.is_verified = new_status
-    if user.vendor_profile:
-        user.vendor_profile.is_verified = new_status
-    await db.commit()
+    return await _apply_user_verification(user, payload.is_verified, current_user, db)
 
-    return {
-        "message": f"Vendor {'verified' if new_status else 'unverified'} successfully.",
-        "is_verified": new_status,
-    }
+
+# ── PATCH /admin/users/{user_id}/verify ────────────────────────
+@router.patch("/users/{user_id}/verify")
+@limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
+async def update_user_verification(
+    request: Request,
+    user_id: str,
+    payload: VendorVerificationRequest,
+    current_user: AdminUser,
+    db: DBSession,
+):
+    """Verify or revoke verification for any user (customer, vendor, or broker)."""
+    try:
+        user_uuid = uuid.UUID(user_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+
+    stmt = select(User).options(joinedload(User.vendor_profile)).where(User.id == user_uuid)
+    result = await db.execute(stmt)
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    return await _apply_user_verification(user, payload.is_verified, current_user, db)
 
 
 # ── PATCH /admin/users/{user_id}/ban ──────────────────────────
 @router.patch("/users/{user_id}/ban")
 @limiter.limit(settings.RATE_LIMIT_ADMIN, key_func=get_authenticated_user_key)
 async def ban_user(request: Request, user_id: str, current_user: AdminUser, db: DBSession):
-    result = await db.execute(select(User).where(User.id == uuid.UUID(user_id)))
+    try:
+        user_uuid = uuid.UUID(user_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+
+    result = await db.execute(select(User).where(User.id == user_uuid))
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Cannot ban your own admin account.")
     user.is_banned = not user.is_banned
     if not user.is_banned:
         user.failed_login_attempts = 0
         user.reactivation_requested = False
     await db.commit()
-    return {"message": f"User {'banned' if user.is_banned else 'unbanned'}."}
+    return {
+        "message": f"User {'banned' if user.is_banned else 'unbanned'}.",
+        "is_banned": user.is_banned,
+    }
 
 
 # ── POST /admin/users/{user_id}/reactivate ────────────────────
