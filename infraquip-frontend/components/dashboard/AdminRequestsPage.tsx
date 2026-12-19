@@ -485,21 +485,37 @@ export function AdminRequestsPage() {
   const [approveError, setApproveError] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const queryParams = new URLSearchParams({ page: String(page), per_page: "12" });
   if (statusFilter !== "all") queryParams.set("status", statusFilter);
 
-  const { data, isLoading, refetch } = useQuery<RequestsResponse>({
+  const { data, isLoading, isFetching, refetch } = useQuery<RequestsResponse>({
     queryKey: ["admin-account-requests", statusFilter, page],
     queryFn: () => apiClient.get(`/account-requests/admin?${queryParams}`).then(r => r.data),
   });
 
   // Stats
-  const { data: stats } = useQuery<{ pending: number }>({
+  const { data: stats, refetch: refetchStats } = useQuery<{ pending: number }>({
     queryKey: ["account-request-stats"],
     queryFn: () => apiClient.get("/account-requests/admin/stats").then(r => r.data),
     refetchInterval: 30_000,
   });
+
+  const refreshBusy = isRefreshing || isFetching;
+
+  const handleRefresh = async () => {
+    if (refreshBusy) return;
+    setIsRefreshing(true);
+    try {
+      await Promise.all([
+        refetch({ cancelRefetch: false }),
+        refetchStats({ cancelRefetch: false }),
+      ]);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const approveMutation = useMutation({
     mutationFn: ({ id, tempPassword }: { id: string; tempPassword?: string }) =>
@@ -548,9 +564,16 @@ export function AdminRequestsPage() {
             Review and approve new user registrations
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => refetch()}>
-          <RefreshCw className="h-4 w-4 mr-2" />
-          Refresh
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleRefresh}
+          disabled={refreshBusy}
+          aria-busy={refreshBusy}
+        >
+          <RefreshCw className={cn("h-4 w-4 mr-2", refreshBusy && "animate-spin")} />
+          {refreshBusy ? "Refreshing..." : "Refresh"}
         </Button>
       </div>
 

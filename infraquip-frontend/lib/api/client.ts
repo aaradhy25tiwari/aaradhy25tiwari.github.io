@@ -89,7 +89,7 @@ async function getRefreshedToken(): Promise<string | null> {
 // ── Response Interceptor: normalize errors ────────────────────
 apiClient.interceptors.response.use(
   (response) => response,
-  async (error: AxiosError<{ detail: string | { msg: string }[] }>) => {
+  async (error: AxiosError<{ detail: string | { msg: string; loc?: (string | number)[] }[] }>) => {
     const status = error.response?.status;
     const originalConfig = error.config as (AxiosRequestConfig & { _retry?: boolean }) | undefined;
 
@@ -124,7 +124,14 @@ apiClient.interceptors.response.use(
     if (typeof detail === "string") {
       message = detail;
     } else if (Array.isArray(detail) && detail.length > 0) {
-      message = detail[0].msg;
+      const first = detail[0];
+      const rawMsg = typeof first?.msg === "string" ? first.msg.replace(/^Value error,\s*/i, "").trim() : "";
+      const rawLoc = Array.isArray(first?.loc) ? first.loc[first.loc.length - 1] : null;
+      const fieldLabel =
+        typeof rawLoc === "string" && rawLoc !== "body"
+          ? rawLoc.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())
+          : null;
+      message = fieldLabel && rawMsg ? `${fieldLabel}: ${rawMsg}` : (rawMsg || message);
     } else if (error.message === "Network Error" || error.message === "Failed to fetch") {
       message = "Unable to connect. Please check your internet connection.";
     } else if (error.code === "ECONNABORTED") {

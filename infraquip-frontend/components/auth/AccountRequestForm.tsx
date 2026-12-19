@@ -3,25 +3,40 @@
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { useForm } from "react-hook-form";
+import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
   HardHat, Building2, Handshake, CheckCircle, CheckCircle2, Loader2, User,
-  Phone, MapPin, FileText, MessageSquare, Hash, Info
+  Phone, MapPin, FileText, MessageSquare, Hash, Info, AlertCircle
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn, scrollToTop } from "@/lib/utils";
 import apiClient from "@/lib/api/client";
 import { validateOptionalGstinOrPan, normalizeTaxId } from "@/lib/validation/gstin";
 
+const normalizePhoneInput = (val?: string | null) =>
+  String(val || "").replace(/[\s\-()]+/g, "").trim();
+
+const PHONE_REGEX = /^\+?[1-9]\d{9,14}$/;
+
 // ── Schema ────────────────────────────────────────────────────
 const schema = z.object({
-  full_name: z.string().min(2, "Full name required"),
-  email: z.string().email("Enter a valid email"),
-  phone: z.string().min(10, "Enter a valid phone number"),
-  company_name: z.string().min(2, "Company / firm name required"),
-  city: z.string().min(2, "City is required"),
+  full_name: z
+    .string()
+    .trim()
+    .min(2, "Full name required")
+    .max(150, "Full name is too long")
+    .regex(/^[a-zA-Z\s.'-]+$/, "Full name may only contain letters, spaces, periods, hyphens, and apostrophes"),
+  email: z.string().trim().email("Enter a valid email"),
+  phone: z
+    .string()
+    .transform((v) => normalizePhoneInput(v))
+    .refine((v) => PHONE_REGEX.test(v), {
+      message: "Enter a valid 10–15 digit phone number (e.g. +91 98765 43210)",
+    }),
+  company_name: z.string().trim().min(2, "Company / firm name required"),
+  city: z.string().trim().min(2, "City is required"),
   gstin_pan: z
     .string()
     .optional()
@@ -34,7 +49,7 @@ const schema = z.object({
         });
       }
     }),
-  message: z.string().min(10, "Please describe your requirement (min 10 chars)"),
+  message: z.string().trim().min(10, "Please describe your requirement (min 10 chars)"),
   agree_terms: z.boolean().refine((val) => val === true, {
     message: "You must agree to the Terms of Service and Privacy Policy",
   }),
@@ -43,26 +58,57 @@ const schema = z.object({
 type FormData = z.infer<typeof schema>;
 type Role = "vendor" | "customer" | "broker";
 
+const FIELD_ORDER: (keyof FormData)[] = [
+  "full_name",
+  "email",
+  "phone",
+  "city",
+  "company_name",
+  "gstin_pan",
+  "message",
+  "agree_terms",
+];
+
+const FIELD_LABELS: Record<keyof FormData, string> = {
+  full_name: "Full Name",
+  email: "Work Email",
+  phone: "Phone",
+  city: "City",
+  company_name: "Company / Firm Name",
+  gstin_pan: "GSTIN / PAN",
+  message: "Fleet / Requirement Details",
+  agree_terms: "Terms & Privacy Agreement",
+};
+
 // ── Field wrapper ─────────────────────────────────────────────
 function Field({
-  label, error, children, hint,
+  label, name, error, children, hint,
 }: {
-  label: string; error?: string; children: React.ReactNode; hint?: string;
+  label: string; name?: keyof FormData; error?: string; children: React.ReactNode; hint?: string;
 }) {
   return (
-    <div className="space-y-1.5">
-      <label className="text-sm font-medium text-foreground">{label}</label>
+    <div className="space-y-1.5" data-field={name}>
+      <label className={cn("text-sm font-medium", error ? "text-destructive" : "text-foreground")}>
+        {label}
+      </label>
       {children}
       {hint && !error && <p className="text-xs text-muted-foreground">{hint}</p>}
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs font-medium text-destructive flex items-center gap-1">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <span>{error}</span>
+        </p>
+      )}
     </div>
   );
 }
 
 const inputCls = (err?: string) =>
   cn(
-    "w-full rounded-xl border bg-background px-4 py-3 text-sm outline-none transition-all focus:ring-2 focus:ring-primary/20 focus:border-primary",
-    err ? "border-destructive" : "border-border"
+    "w-full rounded-xl border bg-background px-4 py-3 text-sm outline-none transition-all focus:ring-2",
+    err
+      ? "border-destructive ring-2 ring-destructive/25 bg-destructive/5 focus:ring-destructive/30 focus:border-destructive"
+      : "border-border focus:ring-primary/20 focus:border-primary"
   );
 
 // ── Component ─────────────────────────────────────────────────
@@ -75,9 +121,39 @@ export function AccountRequestForm() {
   const [companyPrompt, setCompanyPrompt] = useState<string | null>(null);
   const [checkingCompany, setCheckingCompany] = useState(false);
 
-  const { register, handleSubmit, watch, setValue, formState: { errors, isSubmitting } } = useForm<FormData>({
+  const {
+    register,
+    handleSubmit,
+    watch,
+    setValue,
+    setError,
+    setFocus,
+    formState: { errors, isSubmitting },
+  } = useForm<FormData>({
     resolver: zodResolver(schema),
   });
+
+  const focusAndScrollToField = (fieldName: keyof FormData) => {
+    if (typeof document !== "undefined") {
+      const wrapper =
+        document.querySelector<HTMLElement>(`[data-field="${fieldName}"]`) ??
+        document.querySelector<HTMLElement>(`[name="${fieldName}"]`);
+      wrapper?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    try {
+      setFocus(fieldName);
+    } catch {
+      /* ignore focus errors on custom fields */
+    }
+  };
+
+  const onInvalid = (fieldErrors: FieldErrors<FormData>) => {
+    const firstField = FIELD_ORDER.find((f) => Boolean(fieldErrors[f]));
+    if (!firstField) return;
+    const msg = fieldErrors[firstField]?.message || "Please check this field.";
+    setServerError(`Please fix ${FIELD_LABELS[firstField]}: ${msg}`);
+    focusAndScrollToField(firstField);
+  };
 
   const watchedTaxId = watch("gstin_pan");
   useEffect(() => {
@@ -120,15 +196,55 @@ export function AccountRequestForm() {
   const onSubmit = async (data: FormData) => {
     setServerError(null);
     const normalizedTax = normalizeTaxId(data.gstin_pan);
+    const normalizedPhone = normalizePhoneInput(data.phone);
     try {
       await apiClient.post("/account-requests", {
         ...data,
+        phone: normalizedPhone,
         gstin_pan: normalizedTax || undefined,
         role,
       });
       setSubmitted(true);
       scrollToTop();
     } catch (err: unknown) {
+      const anyErr = err as {
+        response?: { data?: { detail?: unknown } };
+        message?: string;
+      };
+      const detail = anyErr?.response?.data?.detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        let firstField: keyof FormData | null = null;
+        let firstMessage = "";
+
+        for (const item of detail) {
+          if (!item || typeof item !== "object") continue;
+          const loc = Array.isArray((item as { loc?: unknown }).loc)
+            ? ((item as { loc: unknown[] }).loc)
+            : [];
+          const rawField = loc[loc.length - 1];
+          const rawMsg =
+            typeof (item as { msg?: unknown }).msg === "string"
+              ? (item as { msg: string }).msg.replace(/^Value error,\s*/i, "").trim()
+              : "Invalid value.";
+          if (typeof rawField === "string" && rawField in FIELD_LABELS) {
+            const fieldKey = rawField as keyof FormData;
+            setError(fieldKey, { type: "server", message: rawMsg });
+            if (!firstField) {
+              firstField = fieldKey;
+              firstMessage = rawMsg;
+            }
+          } else if (!firstMessage) {
+            firstMessage = rawMsg;
+          }
+        }
+
+        if (firstField) {
+          setServerError(`Please fix ${FIELD_LABELS[firstField]}: ${firstMessage}`);
+          focusAndScrollToField(firstField);
+          return;
+        }
+      }
+
       setServerError(
         err instanceof Error ? err.message : "Something went wrong. Please try again."
       );
@@ -239,15 +355,16 @@ export function AccountRequestForm() {
         </div>
       </div>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit(onSubmit, onInvalid)} className="space-y-4" noValidate>
         {/* Full name */}
-        <Field label="Full Name" error={errors.full_name?.message}>
+        <Field label="Full Name" name="full_name" error={errors.full_name?.message}>
           <div className="relative">
             <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <input
               type="text"
               autoComplete="name"
               placeholder="Rajesh Sharma"
+              aria-invalid={Boolean(errors.full_name)}
               suppressHydrationWarning
               {...register("full_name")}
               className={cn(inputCls(errors.full_name?.message), "pl-10")}
@@ -256,11 +373,12 @@ export function AccountRequestForm() {
         </Field>
 
         {/* Email */}
-        <Field label="Work Email" error={errors.email?.message}>
+        <Field label="Work Email" name="email" error={errors.email?.message}>
           <input
             type="email"
             autoComplete="email"
             placeholder="you@company.com"
+            aria-invalid={Boolean(errors.email)}
             suppressHydrationWarning
             {...register("email")}
             className={inputCls(errors.email?.message)}
@@ -269,25 +387,27 @@ export function AccountRequestForm() {
 
         {/* Phone + City row */}
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Phone" error={errors.phone?.message}>
+          <Field label="Phone" name="phone" error={errors.phone?.message}>
             <div className="relative">
               <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <input
                 type="tel"
                 autoComplete="tel"
                 placeholder="+91 98765 43210"
+                aria-invalid={Boolean(errors.phone)}
                 suppressHydrationWarning
                 {...register("phone")}
                 className={cn(inputCls(errors.phone?.message), "pl-10")}
               />
             </div>
           </Field>
-          <Field label="City" error={errors.city?.message}>
+          <Field label="City" name="city" error={errors.city?.message}>
             <div className="relative">
               <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <input
                 type="text"
                 placeholder="Pune"
+                aria-invalid={Boolean(errors.city)}
                 suppressHydrationWarning
                 {...register("city")}
                 className={cn(inputCls(errors.city?.message), "pl-10")}
@@ -297,12 +417,13 @@ export function AccountRequestForm() {
         </div>
 
         {/* Company name */}
-        <Field label="Company / Firm Name" error={errors.company_name?.message}>
+        <Field label="Company / Firm Name" name="company_name" error={errors.company_name?.message}>
           <div className="relative">
             <FileText className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <input
               type="text"
               placeholder="Sharma Construction Pvt. Ltd."
+              aria-invalid={Boolean(errors.company_name)}
               suppressHydrationWarning
               {...register("company_name")}
               className={cn(inputCls(errors.company_name?.message), "pl-10")}
@@ -313,6 +434,7 @@ export function AccountRequestForm() {
         {/* GSTIN / PAN (optional) */}
         <Field
           label="GSTIN / PAN"
+          name="gstin_pan"
           error={errors.gstin_pan?.message}
           hint="Optional — 15-character GSTIN (e.g. 27AAPFU0939F1ZV) or 10-character PAN"
         >
@@ -322,6 +444,7 @@ export function AccountRequestForm() {
               type="text"
               maxLength={15}
               placeholder="27AAPFU0939F1ZV or AAPFU0939F"
+              aria-invalid={Boolean(errors.gstin_pan)}
               suppressHydrationWarning
               {...register("gstin_pan", {
                 onChange: (e) => {
@@ -346,6 +469,7 @@ export function AccountRequestForm() {
         {/* Message */}
         <Field
           label={role === "vendor" ? "Tell us about your fleet" : role === "broker" ? "Tell us about your brokerage" : "What equipment do you need?"}
+          name="message"
           error={errors.message?.message}
           hint="A brief description helps us approve your account faster"
         >
@@ -353,6 +477,7 @@ export function AccountRequestForm() {
             <MessageSquare className="absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
             <textarea
               rows={3}
+              aria-invalid={Boolean(errors.message)}
               placeholder={
                 role === "vendor"
                   ? "e.g. I own 3 JCB excavators and 2 cranes available for rent in Pune region..."
@@ -362,18 +487,27 @@ export function AccountRequestForm() {
               }
               {...register("message")}
               className={cn(
-                "w-full rounded-xl border bg-background pl-10 pr-4 py-3 text-sm outline-none transition-all focus:ring-2 focus:ring-primary/20 focus:border-primary resize-none",
-                errors.message ? "border-destructive" : "border-border"
+                "w-full rounded-xl border bg-background pl-10 pr-4 py-3 text-sm outline-none transition-all focus:ring-2 resize-none",
+                errors.message
+                  ? "border-destructive ring-2 ring-destructive/25 bg-destructive/5 focus:ring-destructive/30 focus:border-destructive"
+                  : "border-border focus:ring-primary/20 focus:border-primary"
               )}
             />
           </div>
         </Field>
 
         {/* Consent Checkbox */}
-        <div className="space-y-1 pt-1">
+        <div
+          className={cn(
+            "space-y-1 pt-1 rounded-xl p-2 transition-all",
+            errors.agree_terms && "border border-destructive bg-destructive/5 ring-2 ring-destructive/20"
+          )}
+          data-field="agree_terms"
+        >
           <label className="flex items-start gap-2.5 cursor-pointer select-none">
             <input
               type="checkbox"
+              aria-invalid={Boolean(errors.agree_terms)}
               {...register("agree_terms")}
               className="mt-1 h-4 w-4 rounded border-border text-primary focus:ring-primary/20 accent-amber-500"
             />

@@ -41,14 +41,38 @@ logger = logging.getLogger(__name__)
 # ── Pydantic schemas ───────────────────────────────────────────
 
 class AccountRequestCreate(BaseModel):
-    full_name: str = Field(min_length=2, max_length=150, pattern=r"^[a-zA-Z\s\.\'-]+$")
+    full_name: str = Field(min_length=2, max_length=150)
     email: EmailStr
-    phone: str | None = Field(None, pattern=r"^\+?[1-9]\d{9,14}$")
+    phone: str | None = None
     role: Literal["customer", "vendor", "broker"] = "customer"
     company_name: str | None = Field(None, min_length=2, max_length=200)
     city: str | None = Field(None, min_length=2, max_length=100)
     gstin_pan: str | None = Field(None, max_length=30)
     message: str | None = Field(None, max_length=1000)
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def validate_full_name_chars(cls, v: Any) -> str:
+        name = str(v or "").strip()
+        if len(name) < 2 or len(name) > 150:
+            raise ValueError("Full name must be between 2 and 150 characters.")
+        if not re.match(r"^[a-zA-Z\s\.\'-]+$", name):
+            raise ValueError("Full name may only contain letters, spaces, periods, hyphens, and apostrophes.")
+        return name
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def normalize_and_validate_phone(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = re.sub(r"[\s\-()]+", "", str(v).strip())
+        if not cleaned:
+            return None
+        if not re.match(r"^\+?[1-9]\d{9,14}$", cleaned):
+            raise ValueError(
+                "Enter a valid phone number (10–15 digits with optional leading +country code, e.g. +919876543210)."
+            )
+        return cleaned
 
     @field_validator("gstin_pan", mode="before")
     @classmethod
