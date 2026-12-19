@@ -53,7 +53,9 @@ class AccountRequestCreate(BaseModel):
     @field_validator("full_name", mode="before")
     @classmethod
     def validate_full_name_chars(cls, v: Any) -> str:
-        name = str(v or "").strip()
+        if not isinstance(v, str):
+            raise ValueError("Input should be a valid string.")
+        name = v.strip()
         if len(name) < 2 or len(name) > 150:
             raise ValueError("Full name must be between 2 and 150 characters.")
         if not re.match(r"^[a-zA-Z\s\.\'-]+$", name):
@@ -65,7 +67,9 @@ class AccountRequestCreate(BaseModel):
     def normalize_and_validate_phone(cls, v: Any) -> Optional[str]:
         if v is None:
             return None
-        cleaned = re.sub(r"[\s\-()]+", "", str(v).strip())
+        if not isinstance(v, str):
+            raise ValueError("Input should be a valid string.")
+        cleaned = re.sub(r"[\s\-()]+", "", v.strip())
         if not cleaned:
             return None
         if not re.match(r"^\+?[1-9]\d{9,14}$", cleaned):

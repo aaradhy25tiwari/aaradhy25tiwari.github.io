@@ -117,7 +117,10 @@ export function AccountRequestForm() {
   const paramRole = (searchParams.get("role") as Role) || "vendor";
   const [role, setRole] = useState<Role>(paramRole);
   const [submitted, setSubmitted] = useState(false);
-  const [serverError, setServerError] = useState<string | null>(null);
+  const [serverError, setServerError] = useState<{
+    message: string;
+    field: keyof FormData | null;
+  } | null>(null);
   const [companyPrompt, setCompanyPrompt] = useState<string | null>(null);
   const [checkingCompany, setCheckingCompany] = useState(false);
 
@@ -147,11 +150,23 @@ export function AccountRequestForm() {
     }
   };
 
+  useEffect(() => {
+    const subscription = watch((_values, { name }) => {
+      if (name && serverError?.field === name) {
+        setServerError(null);
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, [watch, serverError?.field]);
+
   const onInvalid = (fieldErrors: FieldErrors<FormData>) => {
     const firstField = FIELD_ORDER.find((f) => Boolean(fieldErrors[f]));
     if (!firstField) return;
     const msg = fieldErrors[firstField]?.message || "Please check this field.";
-    setServerError(`Please fix ${FIELD_LABELS[firstField]}: ${msg}`);
+    setServerError({
+      message: `Please fix ${FIELD_LABELS[firstField]}: ${msg}`,
+      field: firstField,
+    });
     focusAndScrollToField(firstField);
   };
 
@@ -239,15 +254,19 @@ export function AccountRequestForm() {
         }
 
         if (firstField) {
-          setServerError(`Please fix ${FIELD_LABELS[firstField]}: ${firstMessage}`);
+          setServerError({
+            message: `Please fix ${FIELD_LABELS[firstField]}: ${firstMessage}`,
+            field: firstField,
+          });
           focusAndScrollToField(firstField);
           return;
         }
       }
 
-      setServerError(
-        err instanceof Error ? err.message : "Something went wrong. Please try again."
-      );
+      setServerError({
+        message: err instanceof Error ? err.message : "Something went wrong. Please try again.",
+        field: null,
+      });
     }
   };
 
@@ -535,7 +554,7 @@ export function AccountRequestForm() {
         {/* Server error */}
         {serverError && (
           <div className="rounded-xl bg-destructive/10 border border-destructive/20 px-4 py-3 text-sm text-destructive">
-            {serverError}
+            {serverError.message}
           </div>
         )}
 
